@@ -1,0 +1,6 @@
+[project]
+name = "agentic-software-house"
+version = "0.1.0"
+description = "A small software house simulator"
+requires-python = ">=3.11"
+dependencies = []

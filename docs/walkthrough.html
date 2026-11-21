@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Software House Simulator · Code walkthrough</title>
+<style>
+:root{color-scheme:light;--paper:#f6f4ee;--ink:#222039;--muted:#55556a;--line:#d9d5e3;--white:#fffefa;--violet:#553499;--lavender:#ebe2fa;--mint:#dceee4;--dark:#25223b;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.6 system-ui,sans-serif}a{color:var(--violet);text-underline-offset:3px}a:focus-visible,summary:focus-visible{outline:3px solid #aa5510;outline-offset:4px}
+.wrap{width:min(1080px,calc(100% - 3rem));margin-inline:auto}.top{background:var(--white);border-bottom:1px solid var(--line)}.top .wrap{display:flex;justify-content:space-between;gap:.65rem 1.3rem;align-items:center;flex-wrap:wrap;padding-block:.85rem}.brand{font-weight:800}.nav{display:flex;gap:.25rem 1.1rem;flex-wrap:wrap}.nav a{font-size:.9rem;color:var(--muted)}
+.hero{background:var(--dark);color:#fbf9ff;padding:clamp(2.3rem,6vw,4.5rem) 0}.hero .wrap{display:grid;grid-template-columns:1.55fr 1fr;align-items:end;gap:1.6rem 3rem}.eyebrow{font:700 .73rem var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--violet)}.hero .eyebrow{color:#d7c4fb}.hero p{color:#e5dff1;max-width:58ch}.hero aside{border-left:2px solid #9a7dd2;padding-left:1rem}.hero aside p{margin:.3rem 0 0;font-size:.93rem}.hero aside a{color:#e4d6ff}
+h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.06;letter-spacing:-.04em;text-wrap:balance;margin:0}h1{font-size:clamp(2.65rem,6vw,5.25rem);margin:.55rem 0 .8rem}h2{font-size:clamp(2rem,4.5vw,3.1rem);margin:.35rem 0 .65rem}h3{font-size:1.1rem;line-height:1.3;margin:0 0 .5rem}
+p{margin:0 0 .85rem}p:last-child{margin-bottom:0}section{padding:2.5rem 0;border-bottom:1px solid var(--line);scroll-margin-top:.8rem}.intro{max-width:74ch;color:var(--muted);margin-bottom:1.15rem}.grid{display:grid;grid-template-columns:1fr 1fr;gap:1rem;align-items:start}.card{background:var(--white);border:1px solid var(--line);padding:clamp(.95rem,2.3vw,1.35rem);border-radius:12px;min-width:0}.stack{display:grid;gap:1rem}.top-gap{margin-top:1rem}
+pre{margin:.6rem 0;padding:.95rem;background:var(--dark);color:#f8f2ff;font:.83rem/1.55 var(--mono);overflow:auto;border-radius:8px;tab-size:4}code{font-family:var(--mono);font-size:.9em}pre code{font-size:inherit}.source{font-size:.85rem;color:var(--muted)}.muted{color:var(--muted)}ul,ol{padding-inline-start:1.4rem;margin:.45rem 0 .75rem}li+li{margin-top:.4rem}
+.tasks{display:grid;grid-template-columns:1fr 1fr;gap:.7rem;max-width:660px;margin:auto;text-align:center}.task{padding:.7rem;background:var(--lavender);border-radius:8px}.task strong,.task small{display:block}.task small{color:var(--muted)}.task-join{grid-column:1/-1;color:var(--violet);font:.77rem var(--mono)}.task-receipt{grid-column:1/-1;background:var(--mint)}
+.note{background:var(--lavender);border-left:4px solid var(--violet);padding:.75rem .95rem;margin:1rem 0 0}.note p{margin:.2rem 0}.rail{font-size:.88rem;font-weight:700;color:var(--muted)}
+details{border:1px solid var(--line);border-radius:9px;background:var(--white);padding:.55rem .8rem}details+details{margin-top:.55rem}summary{cursor:pointer;font-weight:750}details[open] summary{margin-bottom:.5rem}
+.table-scroll{overflow-x:auto}table{width:100%;min-width:520px;border-collapse:collapse;text-align:left}th,td{padding:.65rem .6rem;vertical-align:top;border-bottom:1px solid var(--line)}thead th{color:var(--violet);background:var(--lavender)}tbody th{font-weight:650}.footer{padding:1.15rem 0 2rem;font-size:.9rem;color:var(--muted)}
+@media(max-width:760px){.wrap{width:calc(100% - 2rem)}.hero .wrap,.grid{grid-template-columns:1fr}section{padding:1.7rem 0}.hero{padding:2.2rem 0}.nav{gap:.25rem .7rem}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <div class="brand">Software House Simulator</div>
+  <nav class="nav" aria-label="Walkthrough sections">
+    <a href="#try">Try it</a><a href="#plan">Task plan</a><a href="#schedule">Scheduler</a><a href="#git">Git and tests</a><a href="#rework">Rework</a><a href="#next">Models later</a>
+  </nav>
+</div></header>
+<div class="hero"><div class="wrap">
+  <div>
+    <div class="eyebrow">Code walkthrough · The checkout demo</div>
+    <h1>From a small brief to one tested commit</h1>
+    <p>Two workers build pieces of a checkout in parallel. A third uses their code to format a receipt. Follow the run from the Python entry point to the final Git commit, then see what changes when a test fails.</p>
+  </div>
+  <aside><strong>What you need</strong><p>Python 3.11+ and Git. Today the planner, workers, and reviewer are scripted. Scheduling, worktrees, merges, and tests all run for real.</p></aside>
+</div></div>
+
+<main class="wrap">
+<section id="try" aria-labelledby="try-title">
+  <div class="eyebrow">01 / Start here</div><h2 id="try-title">Run it, then open the result</h2>
+  <p class="intro">Run these commands from the project root. Every run needs a new output directory. Change the names below if you’ve used them already, or omit <code>--out</code> to let the CLI pick one.</p>
+  <div class="grid">
+    <div class="card">
+      <h3>Build the checkout</h3>
+      <pre><code>python3 -m house --out runs/first-checkout
+git -C runs/first-checkout/candidate log --graph --oneline
+
+cd runs/first-checkout/candidate
+python3 -B -c 'from receipt import receipt; print(receipt([100, 250])); print(receipt([]))'</code></pre>
+      <p>The prices are in cents. The result adds a 25-cent fee to the nonempty order. The empty order stays at zero.</p>
+      <pre><code>Total: $3.75
+Total: $0.00</code></pre>
+    </div>
+    <div class="card">
+      <h3>Find the files the run created</h3>
+      <pre><code>runs/first-checkout/
+├── repo/        seed repository and Git objects
+├── worker-1/    pricing attempt
+├── worker-2/    formatting attempt
+├── worker-3/    receipt attempt
+├── candidate/   merged checkout
+└── report.json  result, timing, and events</code></pre>
+      <p><code>candidate/</code> contains the deliverable. Each numbered worktree is a snapshot of one attempt. The seed files under <code>examples/</code> stay untouched.</p>
+    </div>
+  </div>
+  <div class="card top-gap">
+    <h3>What the CLI wires together</h3>
+    <pre><code>workspace = Workspace(EXAMPLE / 'seed', output)
+result = run_project(BRIEF, CheckoutDemo(args.rework), workspace,
+                     max_rounds=args.rounds, max_workers=args.workers, emit=emit)</code></pre>
+    <p><code>Workspace</code> owns the Git operations. <code>CheckoutDemo</code> supplies the task plan, worker behavior, checks, and review. <code>run_project</code> connects them. The CLI records each emitted event with elapsed seconds and writes the final report.</p>
+    <p class="source"><a href="../house/__main__.py">Open house/__main__.py</a></p>
+  </div>
+</section>
+
+<section id="plan" aria-labelledby="plan-title">
+  <div class="eyebrow">02 / Follow the code</div><h2 id="plan-title">How the brief becomes three tasks</h2>
+  <p class="intro">The demo brief asks for a tiny checkout that charges a fee on nonempty orders and formats a receipt. <code>CheckoutDemo.plan()</code> returns a fixed plan for that fixture. The planned live version will ask Inkling 2 Mini to turn new briefs into tasks.</p>
+  <div class="card">
+    <div class="tasks" aria-label="Pricing and formatting are independent tasks. Receipt starts after both finish.">
+      <div class="task"><strong>pricing</strong><small>Implement total(prices) in pricing.py</small></div>
+      <div class="task"><strong>display</strong><small>Implement money(cents) in display.py</small></div>
+      <div class="task-join">↓ Wait for both commits ↓</div>
+      <div class="task task-receipt"><strong>receipt</strong><small>Use both functions to build the receipt</small></div>
+    </div>
+  </div>
+  <div class="grid top-gap">
+    <div class="card">
+      <h3>The data passed to the scheduler</h3>
+      <pre><code>@dataclass(frozen=True)
+class Task:
+    id: str
+    description: str
+    depends_on: tuple[str, ...] = ()
+    context_k: int = 64</code></pre>
+      <p><code>id</code> is the handle used in dependencies and feedback. <code>context_k</code> is the minimum planned context, in thousands of tokens. The demo leaves all three at the default, 64K.</p>
+      <p class="source"><a href="../house/orchestrator.py">Open Task and Finding in house/orchestrator.py</a></p>
+    </div>
+    <div class="card">
+      <h3>One real task definition</h3>
+      <pre><code>def plan(self, brief):
+    return [
+        Task('pricing', 'Implement total(prices) in pricing.py with a 25-cent fee on nonempty orders.'),
+        Task('display', 'Implement money(cents) in display.py using US dollars.'),
+        Task('receipt', 'Use total and money to build receipt(prices) in receipt.py.', ('pricing', 'display')),
+    ]</code></pre>
+      <p>The final tuple makes <code>receipt</code> wait for both independent tasks. A real project can use IDs like <code>parse-rows</code> and <code>write-tests</code>. The scheduler has no frontend or backend assumptions.</p>
+      <p class="source"><a href="../house/demo.py">Open the fixed plan in house/demo.py</a></p>
+    </div>
+  </div>
+</section>
+
+<section id="schedule" aria-labelledby="schedule-title">
+  <div class="eyebrow">03 / Follow the code</div><h2 id="schedule-title">How a batch starts</h2>
+  <p class="intro">The orchestrator first checks task IDs, dependency names, and cycles. It orders prerequisites ahead of dependents and keeps a map of each task’s latest commit.</p>
+  <div class="grid">
+    <div class="card">
+      <h3>Pick ready tasks that fit together</h3>
+      <pre><code>ready = [task_id for task_id in order if task_id in pending and
+         all(dep in done for dep in by_id[task_id].depends_on)]
+batch = []
+largest = 0
+for task_id in ready:
+    size = max(largest, by_id[task_id].context_k)
+    if len(batch) &lt; workers and (len(batch) + 1) * size &lt;= 256:
+        batch.append(task_id)
+        largest = size</code></pre>
+      <p>A task is ready once its dependencies are done. The scheduler tries each ready task in order. Every slot in a batch must fit the largest minimum context of any task in that batch, inside a 256K total budget.</p>
+    </div>
+    <div class="card">
+      <h3>Start the workers together</h3>
+      <pre><code>with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+    futures = {task_id: pool.submit(backend.work, by_id[task_id],
+                                    paths[task_id], feedback[task_id])
+               for task_id in batch}
+    for task_id in batch:
+        futures[task_id].result()
+for task_id in batch:
+    commits[task_id] = workspace.commit_task(task_id)</code></pre>
+      <p>Each worker gets its own worktree. The thread pool starts the work concurrently. The orchestrator waits for the whole batch, commits the edits, then picks the next batch. It doesn’t start a dependent task halfway through an unfinished batch.</p>
+    </div>
+  </div>
+  <div class="note">
+    <p><strong>Why the log says <code>2 x 128K</code>.</strong> The first batch has two tasks, so the 256K budget splits into two equal slots. The next batch has one task, so it can use up to 256K. Four independent tasks with 64K minimums would give <code>4 x 64K</code>. In the demo these are scheduling calculations. They allocate no VRAM.</p>
+  </div>
+</section>
+
+<section id="git" aria-labelledby="git-title">
+  <div class="eyebrow">04 / Follow the code</div><h2 id="git-title">Where the code comes together</h2>
+  <p class="intro">A Git worktree is a separate folder and checkout attached to a shared repository. Worktrees let each worker edit independently and still give the integrator access to its commit.</p>
+  <div class="grid">
+    <div class="card">
+      <h3>Prepare the task worktree</h3>
+      <pre><code>def start_task(self, task_id, dependency_commits, resolve=None):
+    self._counter += 1
+    path = self.output / f'worker-{self._counter}'
+    self._new_worktree(path)
+    for owner, commit in dependency_commits:
+        self._merge(path, owner, commit, resolve)
+    self._tasks[task_id] = path
+    return path</code></pre>
+      <p><code>Workspace</code> copied the seed into a new Git repository at startup. Pricing and formatting each start from the seed. The receipt worktree starts from the same seed, then gets the two prerequisite commits before its worker runs.</p>
+      <p class="source"><a href="../house/workspace.py">Open Git operations in house/workspace.py</a></p>
+    </div>
+    <div class="card">
+      <h3>Build and test a single candidate</h3>
+      <pre><code>emit('Running acceptance tests')
+findings = list(backend.check(workspace.candidate))
+if not findings:
+    emit('Tests passed; reviewing candidate')
+    findings = list(backend.review(brief, workspace.candidate))
+if not findings:
+    emit('Project approved')
+    return Result(True, 'accepted', round_number, workspace.candidate,
+                  candidate_commit, [])</code></pre>
+      <p>Integration rebuilds the candidate from the seed and merges the latest task commits in dependency order. A clean Git merge can still break the receipt, so the demo runs its acceptance suite against the candidate files before review. The scripted review checks that the receipt uses the shared pricing function.</p>
+      <p class="source"><a href="../examples/checkout/acceptance.py">Open the fixed acceptance tests</a> · <a href="../house/demo.py">Open the test and review adapters</a></p>
+    </div>
+  </div>
+  <div class="card top-gap">
+    <h3>What happens if Git finds a conflict?</h3>
+    <p>Git reports the conflicting paths. The workspace can hand them to an optional resolver. If the resolver is absent or can’t resolve the conflict, Git aborts that merge and the orchestrator sends the incoming task’s owner a finding with the paths and a short diff. A later round can retry with a revised commit. The checkout demo leaves the resolver disconnected. A future model adapter could ask Inkling 2 Mini to resolve conflicts that span tasks.</p>
+  </div>
+</section>
+
+<section id="rework" aria-labelledby="rework-title">
+  <div class="eyebrow">05 / Try the failure path</div><h2 id="rework-title">Watch one bug go through rework</h2>
+  <p class="intro">With <code>--rework</code>, the scripted pricing worker adds 25 cents even to an empty order on its first attempt. <code>test_pricing</code> expects <code>total([])</code> to return zero and fails. The demo adapter routes that failure to <code>pricing</code>.</p>
+  <div class="grid">
+    <div class="card">
+      <h3>Which tasks run again?</h3>
+      <pre><code>python3 -m house --rework --out runs/walkthrough-rework
+python3 -m house --rework --rounds 1 --out runs/walkthrough-limited</code></pre>
+      <p><strong>Pricing</strong> gets the finding and produces a replacement commit. <strong>Receipt</strong> depends on pricing, so it gets a new worktree with the replacement commit and reruns. <strong>Display</strong> is independent. The orchestrator reuses its first commit.</p>
+      <pre><code>affected = {finding.task_id for finding in findings} | pending
+for task_id in order:
+    if ancestors[task_id] &amp; affected:
+        affected.add(task_id)
+pending = affected</code></pre>
+    </div>
+    <div class="card">
+      <h3>Read the run logs</h3>
+      <p>Example output from real CLI runs. Output paths are shortened below.</p>
+      <details><summary>Clean run · code 0</summary><pre><code>Round 1: working on 3 task(s)
+Worker layout: 2 x 128K
+Started pricing
+Started display
+Completed pricing
+Completed display
+Worker layout: 1 x 256K
+Started receipt
+Completed receipt
+Merging worker commits
+Running acceptance tests
+Tests passed; reviewing candidate
+Project approved
+Report: runs/normal/report.json
+Finished project: runs/normal/candidate</code></pre></details>
+      <details open><summary>Deliberate bug and rework · code 0</summary><pre><code>Round 1: working on 3 task(s)
+Worker layout: 2 x 128K
+Started pricing
+Started display
+Completed pricing
+Completed display
+Worker layout: 1 x 256K
+Started receipt
+Completed receipt
+Merging worker commits
+Running acceptance tests
+Found 1 issue(s)
+Retrying: pricing, receipt
+Round 2: working on 2 task(s)
+Worker layout: 1 x 256K
+Started pricing
+Completed pricing
+Worker layout: 1 x 256K
+Started receipt
+Completed receipt
+Merging worker commits
+Running acceptance tests
+Tests passed; reviewing candidate
+Project approved
+Report: runs/rework/report.json
+Finished project: runs/rework/candidate</code></pre></details>
+      <details><summary>Deliberate bug with one round · code 2</summary><pre><code>Round 1: working on 3 task(s)
+Worker layout: 2 x 128K
+Started pricing
+Started display
+Completed pricing
+Completed display
+Worker layout: 1 x 256K
+Started receipt
+Completed receipt
+Merging worker commits
+Running acceptance tests
+Found 1 issue(s)
+Project stopped after maximum rounds
+Report: runs/limited/report.json</code></pre></details>
+    </div>
+  </div>
+  <div class="card top-gap">
+    <h3>Read <code>report.json</code></h3>
+    <pre><code>{
+  "success": true,
+  "status": "accepted",
+  "rounds": 2,
+  "base": "24e813afcf965a3cbe414e48635b7d8f37bd8e8d",
+  "commit": "779817029ffed601cfb053c879fe42f7343fa6aa",
+  "findings": [],
+  "events": [
+    {
+      "seconds": 0.112,
+      "message": "Tests passed; reviewing candidate"
+    },
+    {
+      "seconds": 0.112,
+      "message": "Project approved"
+    }
+  ]
+}</code></pre>
+    <p>This excerpt is from the rework run. <code>base</code> identifies the seed, <code>commit</code> identifies the tested candidate, and <code>events</code> records the stages and their elapsed seconds. The full report also includes the brief, requested worker limit, and total runtime. A failed run keeps its findings so you can see why it stopped.</p>
+  </div>
+</section>
+
+<section id="next" aria-labelledby="next-title">
+  <div class="eyebrow">06 / Where this is going</div><h2 id="next-title">What changes when models join</h2>
+  <p class="intro">The demo’s adapter methods give us a place to plug in models later. The orchestrator still owns the project workflow. Basal’s old role selection drops out when Inkling 2 Mini handles task planning.</p>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Scripted and planned implementations">
+    <table>
+      <thead><tr><th scope="col">Job</th><th scope="col">Running today</th><th scope="col">Planned</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Plan</th><td><code>plan(brief)</code> returns the fixed checkout tasks.</td><td>Inkling 2 Mini proposes a task list and dependencies for a new brief.</td></tr>
+        <tr><th scope="row">Work</th><td><code>work(task, path, feedback)</code> writes a scripted Python implementation.</td><td>Nanbeige edits code in its assigned worktree. Pi can handle the tool loop within that session.</td></tr>
+        <tr><th scope="row">Integrate</th><td>Git merges commits. The test command checks the candidate.</td><td>Keep Git and tests. Use Inkling 2 Mini for cross-task conflicts when needed.</td></tr>
+        <tr><th scope="row">Review</th><td><code>review(brief, path)</code> checks one design condition after tests pass.</td><td>Inkling 2 Mini reviews the exact merged diff and test evidence.</td></tr>
+        <tr><th scope="row">Schedule</th><td>Python validates dependencies, batches ready tasks, and directs retries.</td><td>Keep that logic and add lifecycle control for worker and reviewer servers on the 3090.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="note">
+    <p><strong>One more thing to try.</strong> Run <code>python3 -m house --workers 1</code> and compare its event log with the parallel run. Then run <code>python3 -m unittest discover -v</code>. The project tests verify worker concurrency, dependency visibility, targeted rework, round limits, and Git conflict handling. They’re separate from the checkout’s own acceptance tests.</p>
+  </div>
+</section>
+</main>
+<footer class="footer"><div class="wrap">
+  <a href="../README.md">Project README</a> · <a href="architecture.md">Architecture plan</a> · <a href="model-experiments.md">Local model experiments</a> · <a href="../tests/test_house.py">Orchestrator tests</a>
+</div></footer>
+</body>
+</html>
