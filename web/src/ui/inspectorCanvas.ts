@@ -7,6 +7,12 @@ const DEFAULT_YAW = 32;
 const DEFAULT_PITCH = 24;
 const MIN_PITCH = 14;
 const MAX_PITCH = 60;
+const SPIN_TICK_DEG = 28;
+
+export interface InspectorCanvasCallbacks {
+  onSpinTick?: () => void;
+  onResetView?: () => void;
+}
 
 const BG_LAND_R = 247;
 const BG_LAND_G = 244;
@@ -19,6 +25,11 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function angularDistanceDeg(a: number, b: number): number {
+  const diff = Math.abs(a - b) % 360;
+  return diff > 180 ? 360 - diff : diff;
+}
+
 /**
  * Live 1.0x crisp voxel preview canvas (256x144) inside the Duck Inspector Drawer.
  * Defaults to a calm isometric view (yaw 32°, pitch 24°) with optional drag-to-turn
@@ -26,6 +37,7 @@ function clamp(v: number, lo: number, hi: number): number {
  */
 export class DuckInspectorCanvas {
   private readonly canvas: HTMLCanvasElement;
+  private readonly callbacks: InspectorCanvasCallbacks;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly imgData: ImageData;
   private readonly bgRgba: [number, number, number, number] = [
@@ -37,6 +49,7 @@ export class DuckInspectorCanvas {
 
   private yaw = DEFAULT_YAW;
   private pitch = DEFAULT_PITCH;
+  private lastTickYaw = DEFAULT_YAW;
   private swimBlend = 0;
   private lastRenderMs = 0;
   private lastDuckId: string | null = null;
@@ -56,8 +69,9 @@ export class DuckInspectorCanvas {
   private cachedBgKey = -1;
   private cachedShadow: 'ground' | 'water' | 'none' = 'none';
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, callbacks: InspectorCanvasCallbacks = {}) {
     this.canvas = canvas;
+    this.callbacks = callbacks;
     this.canvas.width = INSPECTOR_W;
     this.canvas.height = INSPECTOR_H;
 
@@ -80,6 +94,7 @@ export class DuckInspectorCanvas {
   public resetView(): void {
     this.yaw = DEFAULT_YAW;
     this.pitch = DEFAULT_PITCH;
+    this.lastTickYaw = this.yaw;
   }
 
   public render(asset: LoadedVoxelAsset | undefined, duck: DuckEntity): void {
@@ -93,6 +108,7 @@ export class DuckInspectorCanvas {
       if (!this.isDragging) {
         this.yaw = DEFAULT_YAW;
         this.pitch = DEFAULT_PITCH;
+        this.lastTickYaw = this.yaw;
       }
       this.cachedFrame = -1;
     } else {
@@ -198,6 +214,7 @@ export class DuckInspectorCanvas {
     this.dragStartY = e.clientY;
     this.dragYaw0 = this.yaw;
     this.dragPitch0 = this.pitch;
+    this.lastTickYaw = this.yaw;
     this.canvas.setPointerCapture(e.pointerId);
   };
 
@@ -207,6 +224,10 @@ export class DuckInspectorCanvas {
     const dy = e.clientY - this.dragStartY;
     this.yaw = (((this.dragYaw0 + dx * 0.65) % 360) + 360) % 360;
     this.pitch = clamp(this.dragPitch0 + dy * 0.3, MIN_PITCH, MAX_PITCH);
+    if (angularDistanceDeg(this.lastTickYaw, this.yaw) >= SPIN_TICK_DEG) {
+      this.lastTickYaw = this.yaw;
+      this.callbacks.onSpinTick?.();
+    }
   };
 
   private readonly onPointerUp = (): void => {
@@ -215,5 +236,6 @@ export class DuckInspectorCanvas {
 
   private readonly onDoubleClick = (): void => {
     this.resetView();
+    this.callbacks.onResetView?.();
   };
 }

@@ -20,9 +20,12 @@ export interface HudCallbacks {
   onResetView: () => void;
   onTogglePause: () => void;
   onCycleSpeed: () => void;
+  onToggleMute: () => void;
   onSelectDuck: (duckId: string | null, fromRoster?: boolean) => void;
   onToggleFollow: (duckId: string) => void;
   onCommandDuck: (duckId: string, cmd: DuckCommand) => void;
+  onInspectorSpinTick?: () => void;
+  onInspectorResetView?: () => void;
 }
 
 const MAX_ACTIVITY_ITEMS = 5;
@@ -167,7 +170,9 @@ function createPixelDuckEmblem(): SVGSVGElement {
   return svg;
 }
 
-function createPixelIcon(kind: 'pause' | 'play' | 'follow'): SVGSVGElement {
+function createPixelIcon(
+  kind: 'pause' | 'play' | 'follow' | 'sound-on' | 'sound-off'
+): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 10 10');
@@ -193,6 +198,27 @@ function createPixelIcon(kind: 'pause' | 'play' | 'follow'): SVGSVGElement {
     add(4, 2, 2, 6);
     add(6, 3, 2, 4);
     add(8, 4, 1, 2);
+  } else if (kind === 'sound-on' || kind === 'sound-off') {
+    // Chunky pixel speaker cone on the left (x=1..5)
+    add(1, 3, 2, 4);
+    add(3, 2, 1, 6);
+    add(4, 1, 1, 8);
+    if (kind === 'sound-on') {
+      // Two crisp pixel sound wave arcs on the right (bars at x=7 and x=9)
+      add(6, 3, 1, 1);
+      add(7, 4, 1, 2);
+      add(6, 6, 1, 1);
+      add(8, 2, 1, 1);
+      add(9, 3, 1, 4);
+      add(8, 7, 1, 1);
+    } else {
+      // Crisp pixel × slash on the right (x=6..9, y=3..6)
+      add(6, 3, 1, 1);
+      add(9, 3, 1, 1);
+      add(7, 4, 2, 2);
+      add(6, 6, 1, 1);
+      add(9, 6, 1, 1);
+    }
   } else {
     // Crisp crosshair pin icon for Follow Duck
     add(4, 0, 2, 3);
@@ -226,6 +252,8 @@ export class StudioHud {
   private readonly pauseIconSlot: HTMLSpanElement;
   private readonly pauseLabelEl: HTMLSpanElement;
   private readonly speedBtn: HTMLButtonElement;
+  private readonly muteBtn: HTMLButtonElement;
+  private readonly muteIconSlot: HTMLSpanElement;
 
   private readonly rosterDockEl: HTMLElement;
   private readonly rosterPills = new Map<string, RosterPillHandle>();
@@ -258,6 +286,7 @@ export class StudioHud {
   private lastFloor: FloorStyle | null = null;
   private lastPaused: boolean | null = null;
   private lastSpeed: number | null = null;
+  private lastMuted: boolean | null = null;
   private lastZoomPct = -1;
   private lastDefaultView: boolean | null = null;
   private lastFollowing: boolean | null = null;
@@ -374,7 +403,19 @@ export class StudioHud {
     this.speedBtn.title = 'Cycle simulation speed';
     this.speedBtn.addEventListener('click', () => this.callbacks.onCycleSpeed());
 
-    timeTray.append(this.pauseBtn, this.speedBtn);
+    this.muteBtn = createEl('button', 'tactile-btn mute-btn');
+    this.muteBtn.type = 'button';
+    this.muteBtn.dataset.control = 'mute';
+    this.muteBtn.setAttribute('aria-pressed', 'false');
+    this.muteBtn.setAttribute('aria-label', 'Mute sound effects');
+    this.muteBtn.title = 'Mute sound (M)';
+    this.muteIconSlot = createEl('span');
+    this.muteIconSlot.style.display = 'inline-flex';
+    this.muteIconSlot.append(createPixelIcon('sound-on'));
+    this.muteBtn.append(this.muteIconSlot);
+    this.muteBtn.addEventListener('click', () => this.callbacks.onToggleMute());
+
+    timeTray.append(this.pauseBtn, this.speedBtn, this.muteBtn);
     topRight.append(cameraTray, timeTray);
 
     // ── Paused Stamp + Quiet Navigation Hint + Floor Swatch Picker ────────
@@ -457,7 +498,10 @@ export class StudioHud {
     const previewCanvasEl = createEl('canvas', 'inspector-canvas');
     previewCanvasEl.width = 256;
     previewCanvasEl.height = 144;
-    this.inspectorCanvas = new DuckInspectorCanvas(previewCanvasEl);
+    this.inspectorCanvas = new DuckInspectorCanvas(previewCanvasEl, {
+      onSpinTick: () => this.callbacks.onInspectorSpinTick?.(),
+      onResetView: () => this.callbacks.onInspectorResetView?.(),
+    });
 
     this.inspectorActionChipEl = createEl('span', 'inspector-action-chip', 'idle');
     const dragHint = createEl('span', 'inspector-drag-hint', 'Drag to spin');
@@ -574,7 +618,18 @@ export class StudioHud {
 
     this.setCameraPreset('se');
     this.setFloorStyle('oak_plank');
+    this.setMuted(false);
     window.addEventListener('keydown', this.onWindowKeyDown);
+  }
+
+  public setMuted(muted: boolean): void {
+    if (this.lastMuted === muted) return;
+    this.lastMuted = muted;
+    this.muteBtn.classList.toggle('is-muted', muted);
+    this.muteBtn.setAttribute('aria-pressed', String(muted));
+    this.muteBtn.setAttribute('aria-label', muted ? 'Unmute sound effects' : 'Mute sound effects');
+    this.muteBtn.title = muted ? 'Unmute sound (M)' : 'Mute sound (M)';
+    this.muteIconSlot.replaceChildren(createPixelIcon(muted ? 'sound-off' : 'sound-on'));
   }
 
   public setFloorStyle(style: FloorStyle): void {
