@@ -5,6 +5,10 @@ from pathlib import Path
 from .workspace import GitConflict
 
 
+class WorkerFailure(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class Task:
     id: str
@@ -71,6 +75,9 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
     findings = []
     candidate_commit = None
     workers = min(max_workers, 4)
+    live_context = getattr(backend, 'context_window', None)
+    if live_context is not None:
+        emit(f'Pi configuration: up to {workers} worker(s), {live_context} tokens per worker')
     resolver = getattr(backend, 'resolve_conflict', None)
     for round_number in range(1, max_rounds + 1):
         emit(f'Round {round_number}: working on {len(pending)} task(s)')
@@ -79,16 +86,21 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
         while pending:
             ready = [task_id for task_id in order if task_id in pending and
                      all(dep in done for dep in by_id[task_id].depends_on)]
-            batch = []
-            largest = 0
-            for task_id in ready:
-                size = max(largest, by_id[task_id].context_k)
-                if len(batch) < workers and (len(batch) + 1) * size <= 256:
-                    batch.append(task_id)
-                    largest = size
+            if live_context is None:
+                batch = []
+                largest = 0
+                for task_id in ready:
+                    size = max(largest, by_id[task_id].context_k)
+                    if len(batch) < workers and (len(batch) + 1) * size <= 256:
+                        batch.append(task_id)
+                        largest = size
+                if batch:
+                    emit(f'Worker layout: {len(batch)} x {256 // len(batch)}K')
+            else:
+                batch = ready[:workers]
+                emit(f'Pi worker batch: {len(batch)} x {live_context} tokens')
             if not batch:
                 raise RuntimeError('no runnable tasks')
-            emit(f'Worker layout: {len(batch)} x {256 // len(batch)}K')
             paths = {}
             for task_id in batch:
                 deps = [(dep, commits[dep]) for dep in order if dep in ancestors[task_id]]
@@ -100,12 +112,20 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
                 emit(f'Started {task_id}')
             if dependency_conflict is not None:
                 break
+            failures = []
             with ThreadPoolExecutor(max_workers=len(batch)) as pool:
                 futures = {task_id: pool.submit(backend.work, by_id[task_id],
                                                 paths[task_id], feedback[task_id])
                            for task_id in batch}
                 for task_id in batch:
-                    futures[task_id].result()
+                    try:
+                        futures[task_id].result()
+                    except WorkerFailure as error:
+                        failures.append(Finding(task_id, str(error)))
+                        emit(f'Worker failed for {task_id}: {error}')
+            if failures:
+                return Result(False, 'worker_failed', round_number, workspace.candidate,
+                              candidate_commit, failures)
             for task_id in batch:
                 commits[task_id] = workspace.commit_task(task_id)
                 emit(f'Completed {task_id}')

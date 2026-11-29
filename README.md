@@ -1,10 +1,10 @@
 # Software House Simulator
 
-A little software house on one machine. Give it a job, let a few engineers work on different pieces, then put the pieces together and see if they work.
+A little software house on one machine. The goal is to simulate a team of colleagues who have their own personalities, talk to each other, and review each other's work.
 
-Right now the engineers are scripted. The demo gives them a tiny checkout app to finish, and the orchestrator does the real work of scheduling tasks, creating Git worktrees, merging commits, running tests, and deciding who needs another round. You don’t need a GPU or a model server to try it.
+The checkout demo has two worker backends. The scripted workers let you try the orchestrator with Python and Git alone. The Pi workers use a model served by llama.cpp to read and edit files in their assigned Git worktrees. Both use the same task plan, acceptance tests, and scripted review.
 
-## Try it
+## Run the scripted demo
 
 You need Python 3.11+ and Git.
 
@@ -20,14 +20,49 @@ Each run prints where it saved the merged code and `report.json`. By default tho
 
 For a step-by-step explanation with runnable examples and source excerpts, open the [HTML walkthrough](docs/walkthrough.html).
 
+## Run live workers with Pi
+
+Install the Pi harness with Node.js 22.19 or later and npm.
+
+```sh
+npm ci --prefix harness/pi
+```
+
+Start a llama.cpp server with tool calling enabled. This example uses the Nanbeige checkpoint and a single 32K slot. See the [model notes](docs/model-experiments.md#running-servers-locally) for the locally bundled llama.cpp build.
+
+```sh
+llama-server -m models/nanbeige/Nanbeige4.2-3B-Q4_K_M.gguf \
+  --alias Nanbeige4.2-3B --host 127.0.0.1 --port 8080 \
+  -ngl 99 -c 32768 -np 1 -no-kvu -fa on --fit off
+```
+
+From the repository root in another terminal, run the checkout with live workers.
+
+```sh
+python3 -m house --backend pi
+```
+
+Pi starts a fresh session for each task attempt. It can list, read, edit, and write files in the task's worktree. The orchestrator commits the edits, merges the commits, runs the external acceptance tests, and sends failures back to the relevant tasks. The run directory contains `report.json` and per-attempt logs with model replies, token usage, and file-tool calls under `worker-logs/`.
+
+`--pi-url` and `--pi-model` select the server and the model alias. `--pi-context` is the context size **per server slot** in tokens. Set `--workers` to match the desired number of parallel sessions and provision at least that many slots on the server. For two 32K slots with a separate KV cache per slot, use `-c 65536 -np 2 -no-kvu` and run the CLI with `--workers 2`. Use `python3 -m house --help` for output-token and timeout options.
+
 ## Where things live
 
-- `house/` contains the orchestrator, Git worktree handling, CLI, and scripted adapters.
+- `house/` contains the orchestrator, Git worktree handling, CLI, and worker backends.
+- `harness/pi/` contains the Pi worker and its optional Node.js dependencies.
 - `examples/checkout/` contains the seed project and acceptance tests.
-- `tests/` checks the orchestration and Git behavior.
-- `docs/` contains the [architecture plan](docs/architecture.md) and [model experiments](docs/model-experiments.md).
+- `tests/` checks the orchestration, Git behavior, and live worker integration.
+- `docs/` contains the [architecture and roadmap](docs/architecture.md) and [model experiments](docs/model-experiments.md).
 - `models/` and `.tools/` contain local weights, benchmark outputs, and runtimes when present.
+
+## Verify
 
 ```sh
 python3 -m unittest discover -v
+```
+
+To exercise the installed Pi harness against a local test server, run the optional HTTP test after installing the Node dependencies.
+
+```sh
+HOUSE_TEST_PI_HTTP=1 python3 -m unittest tests.test_pi_worker_http -v
 ```

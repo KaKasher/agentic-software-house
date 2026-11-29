@@ -24,7 +24,7 @@ details{border:1px solid var(--line);border-radius:9px;background:var(--white);p
 <header class="top"><div class="wrap">
   <div class="brand">Software House Simulator</div>
   <nav class="nav" aria-label="Walkthrough sections">
-    <a href="#try">Try it</a><a href="#plan">Task plan</a><a href="#schedule">Scheduler</a><a href="#git">Git and tests</a><a href="#rework">Rework</a><a href="#next">Models later</a>
+    <a href="#try">Try it</a><a href="#plan">Task plan</a><a href="#schedule">Scheduler</a><a href="#git">Git and tests</a><a href="#rework">Rework</a><a href="#next">Live workers</a>
   </nav>
 </div></header>
 <div class="hero"><div class="wrap">
@@ -33,7 +33,7 @@ details{border:1px solid var(--line);border-radius:9px;background:var(--white);p
     <h1>From a small brief to one tested commit</h1>
     <p>Two workers build pieces of a checkout in parallel. A third uses their code to format a receipt. Follow the run from the Python entry point to the final Git commit, then see what changes when a test fails.</p>
   </div>
-  <aside><strong>What you need</strong><p>Python 3.11+ and Git. Today the planner, workers, and reviewer are scripted. Scheduling, worktrees, merges, and tests all run for real.</p></aside>
+  <aside><strong>What you need</strong><p>Python 3.11+ and Git for the scripted runs in this walkthrough. The same checkout can also run with <a href="../README.md#run-live-workers-with-pi">live Pi workers</a>.</p></aside>
 </div></div>
 
 <main class="wrap">
@@ -284,16 +284,16 @@ Report: runs/limited/report.json</code></pre></details>
 </section>
 
 <section id="next" aria-labelledby="next-title">
-  <div class="eyebrow">06 / Where this is going</div><h2 id="next-title">What changes when models join</h2>
-  <p class="intro">The demo’s adapter methods give us a place to plug in models later. The orchestrator still owns the project workflow. Basal’s old role selection drops out when Inkling 2 Mini handles task planning.</p>
+  <div class="eyebrow">06 / Where this is going</div><h2 id="next-title">Live workers and future roles</h2>
+  <p class="intro">With <code>--backend pi</code>, the worker adapter gives a model file tools in its assigned worktree. The orchestrator owns scheduling, commits, and acceptance. See the <a href="../README.md#run-live-workers-with-pi">setup and run instructions</a>.</p>
   <div class="table-scroll" tabindex="0" role="region" aria-label="Scripted and planned implementations">
     <table>
       <thead><tr><th scope="col">Job</th><th scope="col">Running today</th><th scope="col">Planned</th></tr></thead>
       <tbody>
         <tr><th scope="row">Plan</th><td><code>plan(brief)</code> returns the fixed checkout tasks.</td><td>Inkling 2 Mini proposes a task list and dependencies for a new brief.</td></tr>
-        <tr><th scope="row">Work</th><td><code>work(task, path, feedback)</code> writes a scripted Python implementation.</td><td>Nanbeige edits code in its assigned worktree. Pi can handle the tool loop within that session.</td></tr>
+        <tr><th scope="row">Work</th><td><code>work(task, path, feedback)</code> uses scripted edits or a Pi session backed by llama.cpp.</td><td>Assign tasks to colleagues with their own names, models, and personalities.</td></tr>
         <tr><th scope="row">Integrate</th><td>Git merges commits. The test command checks the candidate.</td><td>Keep Git and tests. Use Inkling 2 Mini for cross-task conflicts when needed.</td></tr>
-        <tr><th scope="row">Review</th><td><code>review(brief, path)</code> checks one design condition after tests pass.</td><td>Inkling 2 Mini reviews the exact merged diff and test evidence.</td></tr>
+        <tr><th scope="row">Review</th><td><code>review(brief, path)</code> checks one design condition after tests pass.</td><td>Small-model peers review each other's work. Inkling 2 Mini reviews the merged diff and test evidence.</td></tr>
         <tr><th scope="row">Schedule</th><td>Python validates dependencies, batches ready tasks, and directs retries.</td><td>Keep that logic and add lifecycle control for worker and reviewer servers on the 3090.</td></tr>
       </tbody>
     </table>

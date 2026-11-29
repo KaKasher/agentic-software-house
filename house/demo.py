@@ -30,9 +30,13 @@ class CheckoutDemo:
 
     def plan(self, brief):
         return [
-            Task('pricing', 'Implement total(prices) in pricing.py with a 25-cent fee on nonempty orders.'),
-            Task('display', 'Implement money(cents) in display.py using US dollars.'),
-            Task('receipt', 'Use total and money to build receipt(prices) in receipt.py.', ('pricing', 'display')),
+            Task('pricing', 'Implement total(prices) in pricing.py. Sum the prices in cents and add '
+                 '25 cents for a nonempty order. An empty order returns 0.'),
+            Task('display', 'Implement money(cents) in display.py. Format the amount in dollars with '
+                 'a leading dollar sign and two decimal places. For example, 375 returns "$3.75" and 0 returns "$0.00".'),
+            Task('receipt', 'Implement receipt(prices) in receipt.py. Use "from pricing import total" '
+                 'and "from display import money". Return the text "Total: " followed by money(total(prices)).',
+                 ('pricing', 'display')),
         ]
 
     def work(self, task, path, feedback):

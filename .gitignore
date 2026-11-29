@@ -9,3 +9,6 @@ __pycache__/
 models/
 .tools/
 runs/
+/harness/pi/node_modules/
+/web/node_modules/
+/web/dist/
