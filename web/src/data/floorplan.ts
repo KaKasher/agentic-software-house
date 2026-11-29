@@ -1,5 +1,6 @@
 import type {
   AnimatedEnvPlacement,
+  FloorStyle,
   GridPoint,
   StaticPlacement,
   TileKind,
@@ -231,9 +232,14 @@ export function buildNavGrid(): NavCell[][] {
  * Animated water, pond dock, pond foliage, and Monstera plants go in buildAnimatedEnvPlacements()
  * so all 8 water/foliage animation frames can be baked once per camera angle!
  */
-export function buildStaticStudioPlacements(): StaticPlacement[] {
+export function buildStaticStudioPlacements(floorStyle: FloorStyle = 'oak_plank'): StaticPlacement[] {
   const list: StaticPlacement[] = [];
   let propGroup = 100;
+
+  const curbSuffix =
+    floorStyle === 'stone_tile' ? '_tile' : floorStyle === 'loft_slate' ? '_slate' : '';
+  const curbStraight = `straight${curbSuffix}`;
+  const curbCorner = `corner${curbSuffix}`;
 
   // 1. Non-water floor & limestone curb tiles
   for (let row = 0; row < STUDIO_ROWS; row++) {
@@ -250,19 +256,19 @@ export function buildStaticStudioPlacements(): StaticPlacement[] {
       const isRug = col >= 2 && col <= 8 && row >= 8 && row <= 10;
 
       if (isNWCurb) {
-        list.push({ assetUrl: ASSET_URLS.pondCurb, action: 'corner', frame: 0, wx, wy, wz: 0, rotDeg: 0, groupId: 1 });
+        list.push({ assetUrl: ASSET_URLS.pondCurb, action: curbCorner, frame: 0, wx, wy, wz: 0, rotDeg: 0, groupId: 1 });
       } else if (isNorthCurb) {
-        list.push({ assetUrl: ASSET_URLS.pondCurb, action: 'straight', frame: 0, wx, wy, wz: 0, rotDeg: 0, groupId: 1 });
+        list.push({ assetUrl: ASSET_URLS.pondCurb, action: curbStraight, frame: 0, wx, wy, wz: 0, rotDeg: 0, groupId: 1 });
       } else if (isWestCurb) {
-        list.push({ assetUrl: ASSET_URLS.pondCurb, action: 'straight', frame: 0, wx, wy, wz: 0, rotDeg: 90, groupId: 1 });
+        list.push({ assetUrl: ASSET_URLS.pondCurb, action: curbStraight, frame: 0, wx, wy, wz: 0, rotDeg: 90, groupId: 1 });
       } else if (isSWCurb) {
-        list.push({ assetUrl: ASSET_URLS.pondCurb, action: 'corner', frame: 0, wx, wy, wz: 0, rotDeg: 90, groupId: 1 });
+        list.push({ assetUrl: ASSET_URLS.pondCurb, action: curbCorner, frame: 0, wx, wy, wz: 0, rotDeg: 90, groupId: 1 });
       } else if (isSouthCurb) {
-        list.push({ assetUrl: ASSET_URLS.pondCurb, action: 'straight', frame: 0, wx, wy, wz: 0, rotDeg: 180, groupId: 1 });
+        list.push({ assetUrl: ASSET_URLS.pondCurb, action: curbStraight, frame: 0, wx, wy, wz: 0, rotDeg: 180, groupId: 1 });
       } else {
         list.push({
           assetUrl: ASSET_URLS.woodFloor,
-          action: isRug ? 'rug_tile' : 'oak_plank',
+          action: isRug ? 'rug_tile' : floorStyle,
           frame: 0,
           wx, wy, wz: 0, rotDeg: 0, groupId: 1,
         });

@@ -13,6 +13,7 @@ import { SandboxSimulation } from './sim/sandboxSim';
 import type {
   CameraPreset,
   DuckCommand,
+  FloorStyle,
   ScenarioPreset,
   SceneSnapshot,
 } from './types/studio';
@@ -34,6 +35,7 @@ interface DuckStudioDebugApi {
   getCameraView: () => CameraViewState;
   setScenario: (preset: ScenarioPreset) => void;
   setCamera: (preset: CameraPreset) => void;
+  setFloorStyle: (style: FloorStyle) => void;
   setZoomAndPan: (centerX: number, centerY: number, zoom: number) => void;
   focusDuck: (duckId: string, zoom?: number) => void;
   resetView: () => void;
@@ -117,6 +119,17 @@ async function bootstrap(): Promise<void> {
     refreshHover();
   };
 
+  const setFloorStyle = (style: FloorStyle): void => {
+    hud.setFloorStyle(style);
+    if (compositor) {
+      compositor.setFloorStyle(style);
+      if (ready) {
+        compositor.bakeCameraPreset(compositor.getCameraPreset());
+      }
+    }
+    syncNow();
+  };
+
   const hud = new StudioHud(mountEl, {
     onScenarioChange: (preset) => {
       sim.setScenario(preset);
@@ -124,6 +137,9 @@ async function bootstrap(): Promise<void> {
     },
     onCameraChange: (preset) => {
       setCamera(preset);
+    },
+    onFloorChange: (style) => {
+      setFloorStyle(style);
     },
     onZoomStep: (dir) => {
       hud.setNavHintDismissed();
@@ -427,6 +443,7 @@ async function bootstrap(): Promise<void> {
       syncNow();
     },
     setCamera,
+    setFloorStyle,
     setZoomAndPan: (centerX, centerY, zoom) => {
       camera.setFollowingDuckId(null);
       camera.setViewImmediate(centerX, centerY, zoom);

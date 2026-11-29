@@ -5,6 +5,7 @@ import type {
   ColleagueProfile,
   DuckCommand,
   DuckEntity,
+  FloorStyle,
   LoadedVoxelAsset,
   ScenarioPreset,
   SceneSnapshot,
@@ -14,6 +15,7 @@ import { DuckInspectorCanvas } from './inspectorCanvas';
 export interface HudCallbacks {
   onScenarioChange: (preset: ScenarioPreset) => void;
   onCameraChange: (preset: CameraPreset) => void;
+  onFloorChange: (style: FloorStyle) => void;
   onZoomStep: (direction: 1 | -1) => void;
   onResetView: () => void;
   onTogglePause: () => void;
@@ -38,6 +40,12 @@ const CAMERA_OPTIONS: ReadonlyArray<{ id: CameraPreset; label: string }> = [
   { id: 'sw', label: 'SW' },
   { id: 'nw', label: 'NW' },
   { id: 'ne', label: 'NE' },
+];
+
+const FLOOR_OPTIONS: ReadonlyArray<{ id: FloorStyle; label: string; swatchHex: string }> = [
+  { id: 'oak_plank', label: 'Blonde Oak', swatchHex: '#dfc398' },
+  { id: 'stone_tile', label: 'Studio Tile', swatchHex: '#e5dccb' },
+  { id: 'loft_slate', label: 'Loft Concrete', swatchHex: '#c2beb6' },
 ];
 
 const COMMAND_OPTIONS: ReadonlyArray<{ id: DuckCommand; label: string }> = [
@@ -211,6 +219,7 @@ export class StudioHud {
 
   private readonly scenarioBtns = new Map<ScenarioPreset, HTMLButtonElement>();
   private readonly cameraBtns = new Map<CameraPreset, HTMLButtonElement>();
+  private readonly floorBtns = new Map<FloorStyle, HTMLButtonElement>();
   private readonly zoomReadoutBtn: HTMLButtonElement;
   private readonly zoomFitBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
@@ -246,6 +255,7 @@ export class StudioHud {
   // Diff caches to eliminate redundant DOM writes during 60fps loop
   private lastScenario: ScenarioPreset | null = null;
   private lastCamera: CameraPreset | null = null;
+  private lastFloor: FloorStyle | null = null;
   private lastPaused: boolean | null = null;
   private lastSpeed: number | null = null;
   private lastZoomPct = -1;
@@ -367,12 +377,30 @@ export class StudioHud {
     timeTray.append(this.pauseBtn, this.speedBtn);
     topRight.append(cameraTray, timeTray);
 
-    // ── Paused Stamp + Quiet Navigation Hint ──────────────────────────────
+    // ── Paused Stamp + Quiet Navigation Hint + Floor Swatch Picker ────────
     this.pausedBannerEl = createEl('div', 'paused-banner');
     this.pausedBannerEl.setAttribute('aria-live', 'polite');
     this.pausedBannerEl.append(createEl('span', 'paused-dot'), createEl('span', undefined, 'Paused'));
 
     this.navHintEl = createEl('div', 'nav-hint', 'Drag to pan · Scroll to zoom · Click a duck');
+
+    const floorTray = createEl('div', 'hud-tray floor-tray');
+    floorTray.setAttribute('role', 'group');
+    floorTray.setAttribute('aria-label', 'Studio floor material');
+    floorTray.append(createEl('span', 'floor-label', 'Floor'));
+    for (const opt of FLOOR_OPTIONS) {
+      const btn = createEl('button', 'tactile-btn floor-swatch-btn');
+      btn.type = 'button';
+      btn.dataset.floor = opt.id;
+      btn.title = `Floor: ${opt.label}`;
+      btn.setAttribute('aria-label', `Floor: ${opt.label}`);
+      const chip = createEl('span', 'floor-swatch-chip');
+      chip.style.background = opt.swatchHex;
+      btn.append(chip);
+      btn.addEventListener('click', () => this.callbacks.onFloorChange(opt.id));
+      this.floorBtns.set(opt.id, btn);
+      floorTray.append(btn);
+    }
 
     // ── Bottom-Center Floating Colleague Dock ─────────────────────────────
     this.rosterDockEl = createEl('nav', 'hud-tray roster-dock');
@@ -510,6 +538,7 @@ export class StudioHud {
       topRight,
       this.pausedBannerEl,
       this.navHintEl,
+      floorTray,
       this.rosterDockEl,
       this.drawerBackdropEl,
       this.inspectorCardEl
@@ -544,7 +573,18 @@ export class StudioHud {
     mountEl.append(root);
 
     this.setCameraPreset('se');
+    this.setFloorStyle('oak_plank');
     window.addEventListener('keydown', this.onWindowKeyDown);
+  }
+
+  public setFloorStyle(style: FloorStyle): void {
+    if (this.lastFloor === style) return;
+    this.lastFloor = style;
+    for (const [id, btn] of this.floorBtns) {
+      const active = id === style;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
   }
 
   public getOfficeCanvas(): HTMLCanvasElement {

@@ -64,17 +64,27 @@ function faceLightScore(x, y, xMin, xMax, yMin, yMax) {
 }
 
 // ============================================================================
-// SHARED ARCHITECTURAL SWATCH BLOCKS (identical hexes across all 4 tiles!)
+// SHARED ARCHITECTURAL SWATCH BLOCKS (calm, low-clutter studio materials!)
 // ============================================================================
 
-const OAK_FULL = [
-  { key: 'OAK_HI',    rgba: [242, 201, 138, 255], crease: 'OAK_MID' },   // #F2C98A sunlit bevel
-  { key: 'OAK_LIGHT', rgba: [223, 172, 104, 255], crease: 'OAK_SHADE' }, // #DFAC68 light honey plank
-  { key: 'OAK_MID',   rgba: [201, 142, 75, 255],  crease: 'OAK_DEEP' },  // #C98E4B classic studio oak
-  { key: 'OAK_WARM',  rgba: [186, 123, 62, 255],  crease: 'OAK_DEEP' },  // #BA7B3E rich warm plank alt
-  { key: 'OAK_SHADE', rgba: [158, 99, 52, 255],   crease: 'OAK_SEAM' },  // #9E6334 shaded grain/side
-  { key: 'OAK_DEEP',  rgba: [124, 73, 40, 255],   crease: 'OAK_SEAM' },  // #7C4928 deep shadow/bevel
-  { key: 'OAK_SEAM',  rgba: [85, 48, 31, 255],    crease: 'INK' },       // #55301F crisp plank seam
+const CALM_WOOD = [
+  { key: 'WOOD_HI',    rgba: [232, 208, 169, 255], crease: 'WOOD_MID' },   // #E8D0A9 soft sunlit birch
+  { key: 'WOOD_LIGHT', rgba: [223, 195, 152, 255], crease: 'WOOD_MID' },   // #DFC398 primary blonde oak
+  { key: 'WOOD_MID',   rgba: [212, 181, 136, 255], crease: 'WOOD_SEAM' },  // #D4B588 gentle alt wide plank
+  { key: 'WOOD_SEAM',  rgba: [186, 151, 106, 255], crease: 'WOOD_EDGE' },  // #BA976A whisper-soft plank seam
+  { key: 'WOOD_EDGE',  rgba: [154, 118, 78, 255],  crease: 'INK' },        // #9A764E cutaway deck edge only
+];
+
+const STUDIO_TILE = [
+  { key: 'TILE_LIGHT', rgba: [229, 220, 203, 255], crease: 'TILE_MID' },   // #E5DCCB sunlit warm travertine
+  { key: 'TILE_MID',   rgba: [219, 208, 188, 255], crease: 'TILE_GROUT' }, // #DBD0BC calm alternating slab
+  { key: 'TILE_GROUT', rgba: [194, 181, 158, 255], crease: 'SLATE_MID' },  // #C2B59E soft architectural grout
+];
+
+const LOFT_CONCRETE = [
+  { key: 'CONC_LIGHT', rgba: [194, 190, 182, 255], crease: 'CONC_MID' },   // #C2BEB6 smooth matte concrete
+  { key: 'CONC_MID',   rgba: [183, 179, 170, 255], crease: 'CONC_SEAM' },  // #B7B3AA gentle trowel cloud
+  { key: 'CONC_SEAM',  rgba: [158, 153, 144, 255], crease: 'SLATE_MID' },  // #9E9990 soft expansion joint
 ];
 
 const SLATE_PLINTH = [
@@ -94,69 +104,55 @@ const POND_WATER_SWATCHES = [
   { key: 'WATER_ABYSS', rgba: [24, 76, 120, 255],   crease: 'WATER_ABYSS' }, // #184C78 deepest pond shadow
 ];
 
-// Shared oak floorboard top-surface shader (4 staggered 12-vox planks running along X)
-const PLANK_JOINTS = [16, 38, 8, 28];
+// 1. Calm Wide-Plank Scandinavian Blonde Oak (long flowing 48-vox boards, whisper-soft seams)
+const WIDE_PLANK_JOINTS = [14, 38];
 
-function shadeOakPlankTop(x, y, idx) {
-  const row = Math.floor(y / 12) % 4;
-  const localY = y % 12;
-  const jointX = PLANK_JOINTS[row];
-  const boardId = row * 2 + (x >= jointX ? 1 : 0);
+function shadeBlondeOakTop(x, y, idx) {
+  const row = Math.floor(y / 24) % 2;
+  const localY = y % 24;
+  const jointX = WIDE_PLANK_JOINTS[row];
 
-  // 1-vox long seam along y % 12 === 0 (tiles seamlessly edge-to-edge across 48!)
-  if (localY === 0) return idx.OAK_SEAM;
-  // 1-vox staggered butt-joint seam across the plank
-  if (x === jointX) return idx.OAK_SEAM;
-
-  // Tiny authentic wooden peg/nail dots 2 vox beside butt-joint on inner plank edges
-  if ((x === (jointX + 2) % 48 || x === (jointX + 46) % 48) && (localY === 3 || localY === 9)) {
-    return idx.OAK_DEEP ?? idx.OAK_SHADE;
-  }
-
-  // Sunlit plank upper bevel right next to seam (+Y faces light, so localY === 1 catches crisp catchlight)
-  if (localY === 1 || x === (jointX + 1) % 48) {
-    return (boardId % 3 === 1) ? idx.OAK_LIGHT : idx.OAK_HI;
-  }
-  // Soft bevel shadow at bottom edge of each plank right before next seam
-  if (localY === 11) {
-    return idx.OAK_SHADE;
-  }
-
-  // Subtle per-board hue/value shift so the 4 planks read cleanly
-  const baseTones = [
-    idx.OAK_LIGHT,
-    idx.OAK_MID,
-    idx.OAK_WARM ?? idx.OAK_MID,
-    idx.OAK_LIGHT,
-    idx.OAK_MID,
-    idx.OAK_LIGHT,
-    idx.OAK_WARM ?? idx.OAK_MID,
-    idx.OAK_MID,
-  ];
-  let col = baseTones[boardId % baseTones.length];
-
-  // Handcrafted horizontal wood grain streaks (clean, subtle, sunlit — never noisy)
-  const gx = Math.floor((x + row * 9) / 7);
-  const grainRoll = hash2(gx, Math.floor(y / 2), 17);
-  if (grainRoll > 0.87) {
-    col = col === idx.OAK_LIGHT ? idx.OAK_HI : idx.OAK_LIGHT;
-  } else if (grainRoll < 0.11) {
-    col = col === idx.OAK_LIGHT ? idx.OAK_MID : idx.OAK_SHADE;
-  }
-  return col;
+  if (localY === 0 || x === jointX) return idx.WOOD_SEAM;
+  if (idx.WOOD_HI && localY === 1 && row === 0) return idx.WOOD_HI;
+  return row === 0 ? idx.WOOD_LIGHT : idx.WOOD_MID;
 }
 
-function shadeOakDeckSide(x, y, z, xMin, xMax, yMin, yMax, idx) {
+function shadeBlondeOakSide(x, y, z, xMin, xMax, yMin, yMax, idx) {
   const ls = faceLightScore(x, y, xMin, xMax, yMin, yMax);
-  const isSeam = (y % 12 === 0) || (x === PLANK_JOINTS[Math.floor(y / 12) % 4]);
-  if (isSeam && z >= 10) return idx.OAK_SEAM;
-  if (z === 9) {
-    // Bottom edge of wood overhang slab
-    return ls > 0.15 ? idx.OAK_SHADE : (idx.OAK_DEEP ?? idx.OAK_SEAM);
-  }
-  if (ls > 0.25) return z === 11 ? idx.OAK_HI : idx.OAK_LIGHT;
-  if (ls > -0.1) return z === 11 ? idx.OAK_LIGHT : idx.OAK_MID;
-  return z === 11 ? idx.OAK_SHADE : (idx.OAK_DEEP ?? idx.OAK_SHADE);
+  const edgeDark = idx.WOOD_EDGE ?? idx.WOOD_SEAM;
+  if (z === 9) return ls > 0.1 ? idx.WOOD_SEAM : edgeDark;
+  if (ls > 0.2) return z === 11 ? idx.WOOD_LIGHT : idx.WOOD_MID;
+  if (ls > -0.1) return idx.WOOD_MID;
+  return z === 11 ? idx.WOOD_SEAM : edgeDark;
+}
+
+// 2. Minimal Sunlit Travertine / Matte Studio Tile (clean 24x24 architectural slabs)
+function shadeStoneTileTop(x, y, idx) {
+  if (x % 24 === 0 || y % 24 === 0) return idx.TILE_GROUT;
+  const tx = Math.floor(x / 24);
+  const ty = Math.floor(y / 24);
+  return ((tx + ty) & 1) === 0 ? idx.TILE_LIGHT : idx.TILE_MID;
+}
+
+function shadeStoneTileSide(x, y, z, xMin, xMax, yMin, yMax, idx) {
+  const ls = faceLightScore(x, y, xMin, xMax, yMin, yMax);
+  if (z === 9) return ls > 0.1 ? idx.TILE_GROUT : idx.SLATE_HI;
+  if (ls > 0.15) return z === 11 ? idx.TILE_LIGHT : idx.TILE_MID;
+  return idx.TILE_GROUT;
+}
+
+// 3. Smooth Matte Loft Concrete (giant 48x48 poured studio slabs — zero visual noise!)
+function shadeLoftConcreteTop(x, y, idx) {
+  if (x === 0 || y === 0) return idx.CONC_SEAM;
+  if (x === 47 || y === 47) return idx.CONC_MID;
+  return idx.CONC_LIGHT;
+}
+
+function shadeLoftConcreteSide(x, y, z, xMin, xMax, yMin, yMax, idx) {
+  const ls = faceLightScore(x, y, xMin, xMax, yMin, yMax);
+  if (z === 9) return ls > 0.1 ? idx.CONC_SEAM : idx.SLATE_MID;
+  if (ls > 0.15) return z === 11 ? idx.CONC_LIGHT : idx.CONC_MID;
+  return idx.CONC_SEAM;
 }
 
 function shadeSlatePlinth(x, y, z, xMin, xMax, yMin, yMax, idx) {
@@ -176,116 +172,56 @@ function shadeSlatePlinth(x, y, z, xMin, xMax, yMin, yMax, idx) {
 }
 
 // ============================================================================
-// ASSET 1: wood_floor (48x48x16) — Warm Sunlit Oak Plank & Studio Rug Tile
+// ASSET 1: wood_floor (48x48x16) — Calm Studio Floors (Blonde Wood, Tile, Slate) & Unified Sage Rug
 // ============================================================================
 
 function buildWoodFloor() {
   const palSpec = createPropPalette({
     swatches: [
-      ...OAK_FULL,
+      ...CALM_WOOD,
+      ...STUDIO_TILE,
+      ...LOFT_CONCRETE,
       ...SLATE_PLINTH,
-      // Woven Sage Green studio rug ramp
-      { key: 'SAGE_HI',    rgba: [157, 192, 154, 255], crease: 'SAGE_MID' },   // #9DC09A
-      { key: 'SAGE_MID',   rgba: [119, 158, 121, 255], crease: 'SAGE_SHADE' }, // #779E79
-      { key: 'SAGE_SHADE', rgba: [85, 121, 93, 255],   crease: 'SAGE_DEEP' },  // #55795D
-      { key: 'SAGE_DEEP',  rgba: [59, 87, 72, 255],    crease: 'INK' },        // #3B5748
-      // Warm Terracotta woven rug accent ramp
-      { key: 'TERRA_HI',    rgba: [229, 140, 104, 255], crease: 'TERRA_MID' },   // #E58C68
-      { key: 'TERRA_MID',   rgba: [202, 102, 71, 255],  crease: 'TERRA_SHADE' }, // #CA6647
-      { key: 'TERRA_SHADE', rgba: [157, 68, 51, 255],   crease: 'TERRA_DEEP' },  // #9D4433
-      { key: 'TERRA_DEEP',  rgba: [110, 42, 38, 255],   crease: 'INK' },         // #6E2A26
-      // Cream wool fringe & kilim motif highlights
-      { key: 'WOOL_HI',    rgba: [251, 245, 230, 255], crease: 'WOOL_MID' },   // #FBF5E6
-      { key: 'WOOL_MID',   rgba: [232, 222, 198, 255], crease: 'WOOL_SHADE' }, // #E8DEC6
-      { key: 'WOOL_SHADE', rgba: [199, 184, 155, 255], crease: 'OAK_SHADE' },  // #C7B89B
+      // Serene unified plush sage studio carpet (zero busy checkerboard noise)
+      { key: 'SAGE_LIGHT', rgba: [148, 183, 151, 255], crease: 'SAGE_MID' },   // #94B797 calm plush sage
+      { key: 'SAGE_MID',   rgba: [134, 170, 138, 255], crease: 'SAGE_SHADE' }, // #86AA8A gentle woven rib
+      { key: 'SAGE_SHADE', rgba: [108, 143, 115, 255], crease: 'INK' },        // #6C8F73 soft carpet edge
     ],
   });
   const { idx } = palSpec;
   const voxW = 48, voxL = 48, voxH = 16;
 
-  function makeOakBase() {
+  function makeFloorSlab(topFn, sideFn, interiorFill) {
     const g = makeGrid(voxW, voxL, voxH);
-    // Clean recessed stone/slate diorama plinth (z = 0..8, 1-vox inset so cutaway shows crisp overhang!)
     g.fillBox(1, 46, 1, 46, 0, 8, (x, y, z) => {
       const isEdge = x === 1 || x === 46 || y === 1 || y === 46 || z === 0 || z === 8;
       if (!isEdge) return idx.SLATE_DARK;
       return shadeSlatePlinth(x, y, z, 1, 46, 1, 46, idx);
     });
-    // Full 48x48 honey-oak floor deck (z = 9..11, walking plane = z 12!)
     g.fillBox(0, 47, 0, 47, 9, 11, (x, y, z) => {
-      if (z === 11) return shadeOakPlankTop(x, y, idx);
+      if (z === 11) return topFn(x, y, idx);
       const isEdge = x === 0 || x === 47 || y === 0 || y === 47;
-      if (!isEdge) return idx.OAK_DEEP;
-      return shadeOakDeckSide(x, y, z, 0, 47, 0, 47, idx);
+      if (!isEdge) return interiorFill;
+      return sideFn(x, y, z, 0, 47, 0, 47, idx);
     });
     return g;
   }
 
-  // State 1: oak_plank
-  const oakPlank = makeOakBase();
+  // State 1: oak_plank — calm wide-plank blonde oak
+  const oakPlank = makeFloorSlab(shadeBlondeOakTop, shadeBlondeOakSide, idx.WOOD_EDGE);
 
-  // State 2: rug_tile — plush woven sage & terracotta studio rug sitting 1-vox proud on oak floor
-  const rugTile = makeOakBase();
-  // Woven cream wool fringe tassels along left/right ends (ix = 2..3 and 44..45, z = 12)
-  for (let y = 4; y <= 43; y++) {
-    if (y % 2 === 0) {
-      rugTile.set(2, y, 12, idx.WOOL_MID);
-      rugTile.set(3, y, 12, idx.WOOL_HI);
-      rugTile.set(44, y, 12, idx.WOOL_MID);
-      rugTile.set(45, y, 12, idx.WOOL_SHADE);
-    }
-  }
-  // Main woven rug body (ix = 4..43, iy = 3..44, z = 12) — subtle cozy pixel-art geometric kilim!
-  for (let y = 3; y <= 44; y++) {
-    for (let x = 4; x <= 43; x++) {
-      const dx = Math.min(x - 4, 43 - x);
-      const dy = Math.min(y - 3, 44 - y);
-      const edgeDist = Math.min(dx, dy);
-      const weave = ((x + y) & 1) === 0;
-      const cx = Math.abs(x - 23.5);
-      const cy = Math.abs(y - 23.5);
-      const manhattan = cx + cy;
+  // State 2: stone_tile — minimal sunlit 24x24 travertine slabs
+  const stoneTile = makeFloorSlab(shadeStoneTileTop, shadeStoneTileSide, idx.TILE_GROUT);
 
-      let col;
-      // Outer terracotta hem edge with directional sunlit (+Y, -X) / shaded (-Y, +X) rim
-      if (edgeDist === 0) {
-        if (x === 4 || y === 44) col = idx.TERRA_HI;
-        else if (x === 43) col = idx.TERRA_SHADE;
-        else col = idx.TERRA_DEEP;
-      } else if (edgeDist <= 2) {
-        // Warm terracotta outer border band
-        col = weave ? idx.TERRA_MID : idx.TERRA_SHADE;
-        if (dx === 1 && dy === 1) col = idx.WOOL_HI; // corner dot accent
-      } else if (edgeDist === 3) {
-        // Crisp woven cream inner pin-stripe
-        col = weave ? idx.WOOL_HI : idx.WOOL_MID;
-      } else if (edgeDist === 4) {
-        // Deep sage inner framing stripe
-        col = weave ? idx.SAGE_SHADE : idx.SAGE_DEEP;
-      } else {
-        // Plush sage studio field with central geometric terracotta/cream diamond medallion
-        if (manhattan <= 4.2) {
-          // Warm cream inner diamond heart
-          col = manhattan <= 1.8 ? idx.TERRA_HI : (weave ? idx.WOOL_HI : idx.WOOL_MID);
-        } else if (manhattan <= 8.2) {
-          // Terracotta stepped kilim diamond ring
-          col = (Math.abs(manhattan - 6.2) < 1.1)
-            ? (weave ? idx.TERRA_HI : idx.TERRA_MID)
-            : idx.TERRA_SHADE;
-        } else if (manhattan <= 9.6) {
-          // Crisp cream halo around medallion
-          col = weave ? idx.WOOL_HI : idx.WOOL_MID;
-        } else if (cx >= 9.5 && cy >= 9.5 && (cx + cy) <= 23.5 && Math.abs((cx - 12.5) + (cy - 12.5)) <= 2.2) {
-          // Four cozy geometric terracotta corner accents
-          col = weave ? idx.TERRA_MID : idx.TERRA_SHADE;
-        } else {
-          // Soft woven sage texture with subtle horizontal loom ribs
-          const rib = (y % 3 === 0);
-          col = rib
-            ? (weave ? idx.SAGE_HI : idx.SAGE_MID)
-            : (weave ? idx.SAGE_MID : idx.SAGE_SHADE);
-        }
-      }
+  // State 3: loft_slate — smooth matte 48x48 warm concrete slabs
+  const loftSlate = makeFloorSlab(shadeLoftConcreteTop, shadeLoftConcreteSide, idx.CONC_SEAM);
+
+  // State 4: rug_tile — seamless unified plush sage studio carpet (sits 1-vox proud at z = 12)
+  const rugTile = makeFloorSlab(shadeBlondeOakTop, shadeBlondeOakSide, idx.WOOD_EDGE);
+  for (let y = 0; y <= 47; y++) {
+    const rib = (y % 8) < 2;
+    const col = rib ? idx.SAGE_MID : idx.SAGE_LIGHT;
+    for (let x = 0; x <= 47; x++) {
       rugTile.set(x, y, 12, col);
     }
   }
@@ -293,9 +229,9 @@ function buildWoodFloor() {
   return buildPropAsset({
     rootDir: ROOT_DIR,
     id: 'wood_floor',
-    title: 'Studio Oak Floor & Woven Rug Tile',
-    accentHex: '#c98e4b',
-    accentBorderHex: '#f2c98a',
+    title: 'Calm Studio Floor Tiles & Unified Sage Carpet',
+    accentHex: '#dfc398',
+    accentBorderHex: '#e8d0a9',
     voxW, voxL, voxH,
     canvasW: 256,
     canvasH: 144,
@@ -304,6 +240,8 @@ function buildWoodFloor() {
     palSpec,
     states: {
       oak_plank: [oakPlank.vox],
+      stone_tile: [stoneTile.vox],
+      loft_slate: [loftSlate.vox],
       rug_tile: [rugTile.vox],
     },
     defaultState: 'oak_plank',
@@ -489,12 +427,12 @@ function buildPondCurb() {
       // Wet darkened stone rim facing the aqua pond water
       { key: 'STONE_WET_MID',  rgba: [122, 118, 104, 255], crease: 'STONE_WET_DARK' }, // #7A7668 damp stone
       { key: 'STONE_WET_DARK', rgba: [78, 83, 79, 255],    crease: 'INK' },            // #4E534F waterline wet moss-stone
-      // Honey-oak wood deck (matching wood_floor!)
-      { key: 'OAK_HI',    rgba: [242, 201, 138, 255], crease: 'OAK_MID' },
-      { key: 'OAK_LIGHT', rgba: [223, 172, 104, 255], crease: 'OAK_SHADE' },
-      { key: 'OAK_MID',   rgba: [201, 142, 75, 255],  crease: 'OAK_SHADE' },
-      { key: 'OAK_SHADE', rgba: [158, 99, 52, 255],   crease: 'OAK_SEAM' },
-      { key: 'OAK_SEAM',  rgba: [85, 48, 31, 255],    crease: 'INK' },
+      // Calm studio floor apron swatches (matching wood_floor's 3 clean styles!)
+      { key: 'WOOD_LIGHT', rgba: [223, 195, 152, 255], crease: 'WOOD_MID' },
+      { key: 'WOOD_MID',   rgba: [212, 181, 136, 255], crease: 'WOOD_SEAM' },
+      { key: 'WOOD_SEAM',  rgba: [186, 151, 106, 255], crease: 'INK' },
+      ...STUDIO_TILE,
+      ...LOFT_CONCRETE,
       // Exact duck swim aqua pond water
       ...POND_WATER_SWATCHES,
       // Diorama cutaway slate plinth
@@ -569,150 +507,141 @@ function buildPondCurb() {
     return ls > 0.1 ? idx.STONE_MID : idx.STONE_SHADE;
   }
 
-  // --- STATE 1: straight (wood y = -24..-12, coping y = -12..0, recessed water y = 0..+24) ---
-  const straight = makeGrid(voxW, voxL, voxH);
-  for (let y = 0; y < 48; y++) {
-    for (let x = 0; x < 48; x++) {
-      if (y < 12) {
-        // Wood floor deck strip (1 full 12-vox plank wide, exact match to wood_floor!)
-        for (let z = 0; z <= 8; z++) {
-          if (x >= 1 && x <= 46 && y >= 1) {
-            const isEdge = x === 1 || x === 46 || y === 1 || z === 0 || z === 8;
-            straight.set(x, y, z, isEdge ? shadeSlatePlinth(x, y, z, 1, 46, 1, 46, idx) : idx.SLATE_DARK);
+  function buildCurbPair(deckTopFn, deckSideFn, deckFill) {
+    // --- straight (floor y = 0..11, coping y = 12..23, recessed water y = 24..47) ---
+    const straight = makeGrid(voxW, voxL, voxH);
+    for (let y = 0; y < 48; y++) {
+      for (let x = 0; x < 48; x++) {
+        if (y < 12) {
+          for (let z = 0; z <= 8; z++) {
+            if (x >= 1 && x <= 46 && y >= 1) {
+              const isEdge = x === 1 || x === 46 || y === 1 || z === 0 || z === 8;
+              straight.set(x, y, z, isEdge ? shadeSlatePlinth(x, y, z, 1, 46, 1, 46, idx) : idx.SLATE_DARK);
+            }
           }
-        }
-        for (let z = 9; z <= 11; z++) {
-          if (z === 11) straight.set(x, y, z, shadeOakPlankTop(x, y, idx));
-          else {
-            const isEdge = x === 0 || x === 47 || y === 0;
-            straight.set(x, y, z, isEdge ? shadeOakDeckSide(x, y, z, 0, 47, 0, 47, idx) : idx.OAK_SEAM);
+          for (let z = 9; z <= 11; z++) {
+            if (z === 11) straight.set(x, y, z, deckTopFn(x, y, idx));
+            else {
+              const isEdge = x === 0 || x === 47 || y === 0;
+              straight.set(x, y, z, isEdge ? deckSideFn(x, y, z, 0, 47, 0, 47, idx) : deckFill);
+            }
           }
-        }
-      } else if (y < 24) {
-        // Warm sandstone/limestone coping stones (3 stones along x: 0..15, 16..31, 32..47)
-        const localX = x % 16;
-        const onMortar = (localX === 0);
-        const onBevelX = (localX === 0 || localX === 1 || localX === 15);
-        const nearWater = (y === 23);
-        const isBackLip = (y === 12);
-        const isCut = (x === 0 || x === 47);
-        const ls = nearWater ? dotLight(0, 1, 0) : faceLightScore(x, y, 0, 47, 12, 23);
+        } else if (y < 24) {
+          const localX = x % 16;
+          const onMortar = (localX === 0);
+          const onBevelX = (localX === 0 || localX === 1 || localX === 15);
+          const nearWater = (y === 23);
+          const isBackLip = (y === 12);
+          const isCut = (x === 0 || x === 47);
+          const ls = nearWater ? dotLight(0, 1, 0) : faceLightScore(x, y, 0, 47, 12, 23);
 
-        // Retaining wall base z = 0..11: wet stone rim clearly visible at y = 23 (z = 8..10),
-        // with crisp 1-vox under-lip shadow recess at z = 11 and matching 1-vox plinth reveal at outer x=0,47!
-        for (let z = 0; z <= 11; z++) {
-          if (z <= 8 && (x === 0 || x === 47)) continue; // aligns seamlessly with wood_floor recessed slate plinth!
-          if (y === 23 && z === 11) continue; // crisp 1-vox shadow reveal under bullnose coping cap!
-          const wallWaterFace = (y === 23) || (y === 22 && z === 11);
-          const cutPlinth = (x === 1 || x === 46) && z <= 8;
-          straight.set(
-            x, y, z,
-            shadeLimestoneCoping(x, y, z, false, onMortar && z >= 8, wallWaterFace, isBackLip, isCut || cutPlinth, ls)
-          );
-        }
-        // Coping cap z = 12..14 with rounded profile
-        for (let z = 12; z <= 14; z++) {
-          if (z === 14 && (y === 12 || y === 23 || onBevelX)) continue;
-          if (z === 13 && onMortar && (y === 12 || y === 23)) continue;
-          const isCrown = (z === 14);
-          straight.set(x, y, z, shadeLimestoneCoping(x, y, z, isCrown, onMortar, nearWater, isBackLip, isCut, ls));
-        }
-      } else {
-        // Sunken aqua courtyard pond water (y = 24..47, z = 0..7)
-        const waterDist = y - 24;
-        const isCut = (x === 0 || x === 47 || y === 47);
-        for (let z = 0; z <= 7; z++) {
-          straight.set(x, y, z, shadeCurbWater(x, y, z, waterDist, isCut));
-        }
-      }
-    }
-  }
-
-  // --- STATE 2: corner (90° L-shaped limestone coping wrapping around front sunken pond quadrant x>=24, y>=24) ---
-  const corner = makeGrid(voxW, voxL, voxH);
-  for (let y = 0; y < 48; y++) {
-    for (let x = 0; x < 48; x++) {
-      if (x >= 24 && y >= 24) {
-        // Recessed sunken water basin quadrant
-        const waterDist = Math.min(x - 24, y - 24);
-        const isCut = (x === 47 || y === 47);
-        for (let z = 0; z <= 7; z++) {
-          corner.set(x, y, z, shadeCurbWater(x, y, z, waterDist, isCut));
-        }
-      } else if (x >= 12 && y >= 12) {
-        // L-shaped carved limestone coping stones:
-        // - Corner keystone: x=12..23, y=12..23
-        // - Right arm: x=24..47, y=12..23 (mortar joints at x=24, x=36)
-        // - Left arm: x=12..23, y=24..47 (mortar joints at y=24, y=36)
-        const inKeystone = (x < 24 && y < 24);
-        const inRightArm = (x >= 24 && y < 24);
-        const inLeftArm = (x < 24 && y >= 24);
-
-        let onMortar = false;
-        let onBevelJoint = false;
-        if (inRightArm) {
-          const lx = (x - 24) % 12;
-          onMortar = (lx === 0);
-          onBevelJoint = (lx === 0 || lx === 11);
-        } else if (inLeftArm) {
-          const ly = (y - 24) % 12;
-          onMortar = (ly === 0);
-          onBevelJoint = (ly === 0 || ly === 11);
-        } else if (inKeystone) {
-          onBevelJoint = (x === 23 && y < 23) || (y === 23 && x < 23);
-        }
-
-        // Determine water-facing edge & back wood-facing edge of the L-coping
-        const nearWaterY = (y === 23 && x >= 23);
-        const nearWaterX = (x === 23 && y >= 23);
-        const nearWater = nearWaterY || nearWaterX;
-        const isBackLip = (x === 12 || y === 12);
-        const isCut = (x === 47 || y === 47);
-
-        let ls = 0;
-        if (nearWaterY && nearWaterX) ls = dotLight(0.707, 0.707, 0);
-        else if (nearWaterY) ls = dotLight(0, 1, 0);
-        else if (nearWaterX) ls = dotLight(1, 0, 0);
-        else ls = faceLightScore(x, y, 12, 47, 12, 47);
-
-        // Retaining wall base z = 0..11 with crisp visible wet stone rim (z=8..10) & under-cap shadow (z=11)
-        for (let z = 0; z <= 11; z++) {
-          if (z <= 8 && (x === 47 || y === 47)) continue; // aligns with wood_floor recessed plinth on outer cuts
-          if (nearWater && z === 11) continue;
-          const wallWaterFace = nearWater || (((y === 22 && x >= 22) || (x === 22 && y >= 22)) && z === 11);
-          const cutPlinth = (x === 46 || y === 46) && z <= 8;
-          corner.set(
-            x, y, z,
-            shadeLimestoneCoping(x, y, z, false, onMortar && z >= 8, wallWaterFace, isBackLip, isCut || cutPlinth, ls)
-          );
-        }
-
-        // Rounded coping stone cap z = 12..14
-        for (let z = 12; z <= 14; z++) {
-          if (z === 14 && (isBackLip || nearWater || onBevelJoint)) continue;
-          if (z === 13 && onMortar && (isBackLip || nearWater)) continue;
-          // Softly round the sharp inner 90° coping corner tip (23, 23) at z = 13..14
-          if (x === 23 && y === 23 && z >= 13) continue;
-          corner.set(x, y, z, shadeLimestoneCoping(x, y, z, z === 14, onMortar, nearWater, isBackLip, isCut, ls));
-        }
-      } else {
-        // Surrounding honey-oak floor deck behind the L-shaped coping (x < 12 || y < 12)
-        for (let z = 0; z <= 8; z++) {
-          if (x >= 1 && y >= 1 && x <= 46 && y <= 46) {
-            const isEdge = x === 1 || y === 1 || x === 46 || y === 46 || z === 0 || z === 8;
-            corner.set(x, y, z, isEdge ? shadeSlatePlinth(x, y, z, 1, 46, 1, 46, idx) : idx.SLATE_DARK);
+          for (let z = 0; z <= 11; z++) {
+            if (z <= 8 && (x === 0 || x === 47)) continue;
+            if (y === 23 && z === 11) continue;
+            const wallWaterFace = (y === 23) || (y === 22 && z === 11);
+            const cutPlinth = (x === 1 || x === 46) && z <= 8;
+            straight.set(
+              x, y, z,
+              shadeLimestoneCoping(x, y, z, false, onMortar && z >= 8, wallWaterFace, isBackLip, isCut || cutPlinth, ls)
+            );
           }
-        }
-        for (let z = 9; z <= 11; z++) {
-          if (z === 11) corner.set(x, y, z, shadeOakPlankTop(x, y, idx));
-          else {
-            const isEdge = x === 0 || y === 0 || x === 47 || y === 47;
-            corner.set(x, y, z, isEdge ? shadeOakDeckSide(x, y, z, 0, 47, 0, 47, idx) : idx.OAK_SEAM);
+          for (let z = 12; z <= 14; z++) {
+            if (z === 14 && (y === 12 || y === 23 || onBevelX)) continue;
+            if (z === 13 && onMortar && (y === 12 || y === 23)) continue;
+            const isCrown = (z === 14);
+            straight.set(x, y, z, shadeLimestoneCoping(x, y, z, isCrown, onMortar, nearWater, isBackLip, isCut, ls));
+          }
+        } else {
+          const waterDist = y - 24;
+          const isCut = (x === 0 || x === 47 || y === 47);
+          for (let z = 0; z <= 7; z++) {
+            straight.set(x, y, z, shadeCurbWater(x, y, z, waterDist, isCut));
           }
         }
       }
     }
+
+    // --- corner (90° L-shaped limestone coping wrapping around front sunken pond quadrant x>=24, y>=24) ---
+    const corner = makeGrid(voxW, voxL, voxH);
+    for (let y = 0; y < 48; y++) {
+      for (let x = 0; x < 48; x++) {
+        if (x >= 24 && y >= 24) {
+          const waterDist = Math.min(x - 24, y - 24);
+          const isCut = (x === 47 || y === 47);
+          for (let z = 0; z <= 7; z++) {
+            corner.set(x, y, z, shadeCurbWater(x, y, z, waterDist, isCut));
+          }
+        } else if (x >= 12 && y >= 12) {
+          const inKeystone = (x < 24 && y < 24);
+          const inRightArm = (x >= 24 && y < 24);
+          const inLeftArm = (x < 24 && y >= 24);
+
+          let onMortar = false;
+          let onBevelJoint = false;
+          if (inRightArm) {
+            const lx = (x - 24) % 12;
+            onMortar = (lx === 0);
+            onBevelJoint = (lx === 0 || lx === 11);
+          } else if (inLeftArm) {
+            const ly = (y - 24) % 12;
+            onMortar = (ly === 0);
+            onBevelJoint = (ly === 0 || ly === 11);
+          } else if (inKeystone) {
+            onBevelJoint = (x === 23 && y < 23) || (y === 23 && x < 23);
+          }
+
+          const nearWaterY = (y === 23 && x >= 23);
+          const nearWaterX = (x === 23 && y >= 23);
+          const nearWater = nearWaterY || nearWaterX;
+          const isBackLip = (x === 12 || y === 12);
+          const isCut = (x === 47 || y === 47);
+
+          let ls = 0;
+          if (nearWaterY && nearWaterX) ls = dotLight(0.707, 0.707, 0);
+          else if (nearWaterY) ls = dotLight(0, 1, 0);
+          else if (nearWaterX) ls = dotLight(1, 0, 0);
+          else ls = faceLightScore(x, y, 12, 47, 12, 47);
+
+          for (let z = 0; z <= 11; z++) {
+            if (z <= 8 && (x === 47 || y === 47)) continue;
+            if (nearWater && z === 11) continue;
+            const wallWaterFace = nearWater || (((y === 22 && x >= 22) || (x === 22 && y >= 22)) && z === 11);
+            const cutPlinth = (x === 46 || y === 46) && z <= 8;
+            corner.set(
+              x, y, z,
+              shadeLimestoneCoping(x, y, z, false, onMortar && z >= 8, wallWaterFace, isBackLip, isCut || cutPlinth, ls)
+            );
+          }
+
+          for (let z = 12; z <= 14; z++) {
+            if (z === 14 && (isBackLip || nearWater || onBevelJoint)) continue;
+            if (z === 13 && onMortar && (isBackLip || nearWater)) continue;
+            if (x === 23 && y === 23 && z >= 13) continue;
+            corner.set(x, y, z, shadeLimestoneCoping(x, y, z, z === 14, onMortar, nearWater, isBackLip, isCut, ls));
+          }
+        } else {
+          for (let z = 0; z <= 8; z++) {
+            if (x >= 1 && y >= 1 && x <= 46 && y <= 46) {
+              const isEdge = x === 1 || y === 1 || x === 46 || y === 46 || z === 0 || z === 8;
+              corner.set(x, y, z, isEdge ? shadeSlatePlinth(x, y, z, 1, 46, 1, 46, idx) : idx.SLATE_DARK);
+            }
+          }
+          for (let z = 9; z <= 11; z++) {
+            if (z === 11) corner.set(x, y, z, deckTopFn(x, y, idx));
+            else {
+              const isEdge = x === 0 || y === 0 || x === 47 || y === 47;
+              corner.set(x, y, z, isEdge ? deckSideFn(x, y, z, 0, 47, 0, 47, idx) : deckFill);
+            }
+          }
+        }
+      }
+    }
+    return { straight, corner };
   }
+
+  const woodCurb = buildCurbPair(shadeBlondeOakTop, shadeBlondeOakSide, idx.WOOD_SEAM);
+  const tileCurb = buildCurbPair(shadeStoneTileTop, shadeStoneTileSide, idx.TILE_GROUT);
+  const slateCurb = buildCurbPair(shadeLoftConcreteTop, shadeLoftConcreteSide, idx.CONC_SEAM);
 
   return buildPropAsset({
     rootDir: ROOT_DIR,
@@ -727,8 +656,12 @@ function buildPondCurb() {
     pyBase: 74,
     palSpec,
     states: {
-      straight: [straight.vox],
-      corner: [corner.vox],
+      straight: [woodCurb.straight.vox],
+      corner: [woodCurb.corner.vox],
+      straight_tile: [tileCurb.straight.vox],
+      corner_tile: [tileCurb.corner.vox],
+      straight_slate: [slateCurb.straight.vox],
+      corner_slate: [slateCurb.corner.vox],
     },
     defaultState: 'straight',
     shadowStyle: 'none',

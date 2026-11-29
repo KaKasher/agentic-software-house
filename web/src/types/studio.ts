@@ -32,6 +32,7 @@ export type BubbleKind =
   | 'fail';
 
 export type CameraPreset = 'se' | 'sw' | 'nw' | 'ne';
+export type FloorStyle = 'oak_plank' | 'stone_tile' | 'loft_slate';
 export type ScenarioPreset = 'sandbox' | 'sprint' | 'rework' | 'celebrate' | 'pond_break';
 export type DuckCommand = 'auto' | 'code' | 'swim' | 'coffee' | 'kanban' | 'nap' | 'chat' | 'wave';
 

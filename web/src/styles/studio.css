@@ -366,18 +366,18 @@ button {
   background: var(--ink);
 }
 
-/* ── Quiet Navigation Hint (Bottom Left, desktop only) ─────────────────── */
+/* ── Quiet Navigation Hint + Floor Swatch Material Board (Bottom Left) ─── */
 
 .nav-hint {
   position: fixed;
   left: 14px;
-  bottom: 16px;
-  padding: 5px 10px;
-  border-radius: 9px;
+  bottom: 58px;
+  padding: 4px 9px;
+  border-radius: 8px;
   background: rgba(251, 247, 236, 0.86);
-  border: 1.5px solid rgba(21, 18, 32, 0.45);
+  border: 1.5px solid rgba(21, 18, 32, 0.4);
   color: var(--ink-soft);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.01em;
   pointer-events: none;
@@ -386,6 +386,44 @@ button {
 
 .nav-hint.is-faded {
   opacity: 0;
+}
+
+.floor-tray {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  padding: 4px 6px;
+  gap: 4px;
+  z-index: 22;
+}
+
+.floor-label {
+  padding: 0 3px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.floor-swatch-btn {
+  padding: 3px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--paper-warm);
+}
+
+.floor-swatch-btn.is-active {
+  background: var(--gold);
+}
+
+.floor-swatch-chip {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1.5px solid var(--ink);
 }
 
 /* ── Bottom-Center Floating Colleague Dock ─────────────────────────────── */
@@ -1121,7 +1159,27 @@ button {
   }
 
   .paused-banner {
-    top: 132px;
+    top: 136px;
+  }
+
+  .floor-tray {
+    left: auto;
+    bottom: auto;
+    top: 8px;
+    right: 8px;
+    padding: 3px 5px;
+    gap: 3px;
+  }
+
+  .floor-swatch-btn {
+    width: 24px;
+    height: 24px;
+    padding: 2px;
+  }
+
+  .floor-swatch-chip {
+    width: 13px;
+    height: 13px;
   }
 
   /* 2x3 cozy colleague dock on mobile — full untruncated names & badges */

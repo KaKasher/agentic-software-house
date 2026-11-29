@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Studio Oak Floor & Woven Rug Tile</title>
+<title>Calm Studio Floor Tiles & Unified Sage Carpet</title>
 <style>
   :root {
     --bg: #14121b;
@@ -11,8 +11,8 @@
     --panel-border: rgba(255, 255, 255, 0.09);
     --text: #f3f0e8;
     --muted: #a6a0b5;
-    --accent: #c98e4b;
-    --accent-border: #f2c98a;
+    --accent: #dfc398;
+    --accent-border: #e8d0a9;
     --accent-swim: #3a9ed4;
     --gold: #ffd422;
   }
@@ -223,7 +223,7 @@
   <header class="header">
     <div class="title-group">
       <span class="badge" aria-hidden="true"></span>
-      <h1>Studio Oak Floor & Woven Rug Tile</h1>
+      <h1>Calm Studio Floor Tiles & Unified Sage Carpet</h1>
     </div>
     <div class="meta" id="statusMeta">Loading voxels...</div>
   </header>
@@ -231,7 +231,7 @@
   <main class="stage-wrap" id="stageWrap">
     <div class="stage-frame" id="stageFrame">
       <canvas id="stage" width="256" height="144"></canvas>
-      <div class="hint" id="hint">Isometric snap or drag · Keys 1–2</div>
+      <div class="hint" id="hint">Isometric snap or drag · Keys 1–4</div>
     </div>
   </main>
 
@@ -239,6 +239,8 @@
     <div class="row">
       <div class="actions" id="actionBtns">
         <button data-action="oak_plank" class="active">Oak Plank</button>
+        <button data-action="stone_tile">Stone Tile</button>
+        <button data-action="loft_slate">Loft Slate</button>
         <button data-action="rug_tile">Rug Tile</button>
       </div>
       <div class="iso-views">
@@ -264,7 +266,7 @@
   </section>
 </div>
 
-<script id="voxel-data" type="application/json">{"voxW":48,"voxL":48,"voxH":16,"canvasW":256,"canvasH":144,"zMidRef":6,"fxStart":24,"palette":[[0,0,0,0],[21,18,32,255],[242,201,138,255],[223,172,104,255],[201,142,75,255],[186,123,62,255],[158,99,52,255],[124,73,40,255],[85,48,31,255],[116,119,140,255],[86,88,109,255],[61,62,82,255],[42,41,58,255],[157,192,154,255],[119,158,121,255],[85,121,93,255],[59,87,72,255],[229,140,104,255],[202,102,71,255],[157,68,51,255],[110,42,38,255],[251,245,230,255],[232,222,198,255],[199,184,155,255]],"creaseMap":[0,1,4,6,7,7,8,8,1,10,11,12,1,14,15,16,1,18,19,20,1,22,23,6],"actions":{"oak_plank":[[0,0,0,48,48,12,"7dzRjoMgEEDRBkTosv//vZtUUUFExi3G1jtvtkdLJwOMpunjIYxfUeDxeDwej8e3961DOp4fLwg8/mTvyQ+e+ic/+Gv6OHz5mP4Hj2f9x+Opfzz9D/0PHs/6j8dT/3j6n3P7H994PuLxeDwej7+59zz/4f4Lj6f+8Xjq/2ue//i650Dt+58wsnSk+WPh972hb1r/5B9P/ePx1P+n+g/vf57C73s3L61/8omn/sknnvq/RT6H8M848scX/P0PHo/H4/F4/MX+/8cKo8fj8Xg8Ho+/mheGE4YWjgf/3d4JOfnEUz946gffxBfCrV/qpP2PSsJpWTjddV348EzE2mqnbdGnp2WuP3Z6x3x2/DUDqfRjGqezt/0wqtiP+Sl46XhW/bF+b/+sqmJmZhHjRxqzenHyusbb3ik7+lf0Ua7MOpyKkijwpiqO++VJ1ePf8dY4ZTNvZvMZX7+rvOtSh++/Qh3XFZIKJZ1kYDMG/6qQKh8WivL158VB6sO8LHs1VbPUh2qefPTWeliDX+Rnx4clcZ6hu/lMKuS89Se3l+XnX7yWLjeMbT+v1ft+nFU62lO2Jt+//XLrEvtCnmTemmQvqxjPui8o1kpmL/sD"]],"rug_tile":[[0,0,0,48,48,13,"7ZzrkqIwEEYtEGGWVYdkw77/m24pCZKQqztYzHg6f0Y93TRffblIWXM4FMbvooCHh4eHh4eH357fOkr7+dUXBDz8i/kefeDxP/rA75O3o4+/5vwDD8/6Dw+P/+E5/3D+gYdn/YeHx//wnH9ee/7pN56P8PDw8PDw8G/O9zz/4fsXPDz+h4fH/z/m+U+f9xxo+/OP6czt1P+68H7fkN/U/+gPj//h4fH/d+W/+fnno/B+340v9T96wuN/9ITH/2+h5xT9hx3+1zv8/Q88PDw8PDw8/M7+/09bGCd4eHh4eHh4+L3xhdEVRl3YD/zP5rtCHD3h8Q88/oHfhI9Et37rWHr+qZzo6rLo6uPxaC7uCZtu665uo7yb5qmvT3rP8d7+cxrJ5LWMc3aYn7qyea1PhC/tZ3U+rr/2/FxlxQNrFqEv2TSrN2e+zuHbU1e1mr/HydKqWUdXWSIW8E1WPM8vk7L7T/Bt01Wt50Ovnnb9Y+a3rurp71/Gx3lGqoylHQWCMfF3h2TxZqGI138sDqW8mZdxvprdXMobN8+89dG6rYlf6JPgzZL4mKFJPR2HvG798e1l/vlnr6XLDSPMP9bqNK9nVW3tKaHJ99/8cusq5iM6lfFt4+xlGf2szwVRr3j2ssMOY/iTFXKiRzUoIdNDyfGvrp+DC/moL8WoUkOKZX31eY2P0al/vV5i43NV/3yJjUB9sa4sA/UDuE5Y17+cL8LfjDxfzr76InSz0lc/jN8SUvqoMUsfM5SUY0J/Gx+EneDVZ25GDuKWsGgoVv9e3blCpP+pGaelsD4a1wlJfWbcvkKof4MPg50Q0meUYpBqVMMwqunvhD4mweBJfeaEJR7zj05YNJPwzx21qif8c0uw8bh/zk4zCf/cr2BVj/pnSlDJ9UeGVx/h1UeG5q8I6CODeEAf6W8mrI/0V0/r8/Xrc2LDcOsnNyS7ftaY66scXMl5v86MPZ41/gE="]]},"id":"wood_floor","pyBase":74}</script>
+<script id="voxel-data" type="application/json">{"voxW":48,"voxL":48,"voxH":16,"canvasW":256,"canvasH":144,"zMidRef":6,"fxStart":20,"palette":[[0,0,0,0],[21,18,32,255],[232,208,169,255],[223,195,152,255],[212,181,136,255],[186,151,106,255],[154,118,78,255],[229,220,203,255],[219,208,188,255],[194,181,158,255],[194,190,182,255],[183,179,170,255],[158,153,144,255],[116,119,140,255],[86,88,109,255],[61,62,82,255],[42,41,58,255],[148,183,151,255],[134,170,138,255],[108,143,115,255]],"creaseMap":[0,1,4,4,5,6,1,8,9,14,11,12,14,14,15,16,1,18,19,1],"actions":{"oak_plank":[[0,0,0,48,48,12,"7dyxDoIwFAVQIuKm9f+/1sE4lBDDHUoKPXdrcoby8myeDWGawryj8DzP8zzPt/etk+7nVYLw/MG+qA+v/9WH79PXKf/X5h+ed/7zvP7nzT/mH553/vO8/ufNP8fOP6Xx75HneZ7n+cF9cf/j/xfP63+e1/+Xuf8p++6B2s8/v52td7q9Dp93QN+0/9Wf1/88r//P6k8+/zzD5x3Np/2vnrz+V09e/w9Rz2/Ks872usP3f3ie53me5zv7/s8jzMLzPM/zPN+bD5POP3ee53me5/nefJh0XrpVWS03MldZ5iw8z1/Zp+fPzlMtPQV5nh/QfwA="]],"stone_tile":[[0,0,0,48,48,12,"7dxBCsIwEAXQ7rSLOt7/tC7ERaWKH5qSmvd3gQemwzSMQZymMPcoPM/zPM/z7X3rpPu5VRCeP9iX+vD6X334Pv069X1t/uF55z/P63/e/GP+4XnnP8/rf978c+z8U43fR57neZ7nB/fl/sf3L57X/zyv///m/qd+uwdqP/+8dva+0+11+LwD+qb9r/68/ud5/X9Wf/L5ZwmfdzSf9r968vpfPXn9P0Q9n6llne11h7//4Xme53me7+z/f5Ywcxae53me5/nefJwrz/M8z/N8bz5MPABdtvPpg3me5+e9zh9143l+J/8A"]],"loft_slate":[[0,0,0,48,48,12,"7dyxDoIwFAVQZhGe//+1DsQBQ4x3KCn03K3JGUpzJc/GOE1hXlF4nud5nufb+9ZJ97NWEJ4/2Zfz4fXf+fB9+n3q99r8w/Pe/zyv/7z5x/zD897/PK//vPnn3PmnGn8eeZ7neZ4f3Jf7H9+/eF7/eV7/b3P/U//dA7Wffz47+97p8Tp83gF90/47f17/eV7/r+ovPv8s4fOO5tP+O09e/50nr/9DnOeWWvY5Xnf4+x+e53me5/nO/v9nDfPMwvM8z/M835uPM/M8z/M8z/fmw8QD0CPKzPM8z/M839yH888b"]],"rug_tile":[[0,0,0,48,48,13,"7dwxDoJAEAVQImKHo97/sBbGYgkhTLFkYd/vSF4BP+NmJMZhSOaVCs/zPM/zfH1fO9n7eUYiPH+wD/3w5l8/fJu+TGxf23943vnP8+aft//Yf3je+c/z5p+3/xy7/0TlzyPP8zzP85378P7H9y+eN/88b/4v8/4n9r0Hqr///O9seafr18nn7dBXnX/98+af583/Wf3J9585+by9+ez865M3//rkzX8Xff4Sc5n16wZ//8PzPM/zPN/Y//88kpl4nud5nudb88lk9587z/M8z/N8az6Z7L50K7K4XMlYZBpz4Xn+yj57/uw81bKnIM/zHfpP5bxlM/rXv/71r3/96//4fAE="]]},"id":"wood_floor","pyBase":74}</script>
 <script>
 (async function () {
   'use strict';
@@ -619,7 +621,7 @@
     setCamera: (y, p) => { yaw = y; pitch = clamp(p, 14, 66); setAutoOrbit(false); syncSliders(); },
   };
 
-  statusMeta.textContent = '256×144 · 23 colors · 2 states';
+  statusMeta.textContent = '256×144 · 19 colors · 4 states';
   syncSliders();
 
   let lastTs = null;

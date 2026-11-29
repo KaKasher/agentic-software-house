@@ -13,6 +13,7 @@ import type {
   AnimatedEnvPlacement,
   CameraPreset,
   DuckEntity,
+  FloorStyle,
   HitResult,
   LoadedVoxelAsset,
   SceneSnapshot,
@@ -121,10 +122,11 @@ export class SceneCompositor {
   private readonly spriteCache = new DepthSpriteCache(3200);
   private readonly confetti = new PixelConfetti(STUDIO_CANVAS_W, STUDIO_CANVAS_H, 60);
 
-  private readonly staticPlacements: StaticPlacement[];
+  private staticPlacements: StaticPlacement[];
   private readonly animatedEnvPlacements: AnimatedEnvPlacement[];
 
   private preset: CameraPreset = 'se';
+  private floorStyle: FloorStyle = 'oak_plank';
   private readonly bakedPresets: Partial<Record<CameraPreset, BakedPreset>> = {};
   private readonly bakeOrder: CameraPreset[] = [];
 
@@ -185,6 +187,17 @@ export class SceneCompositor {
 
   setCameraPreset(preset: CameraPreset): void {
     this.preset = preset;
+  }
+
+  getFloorStyle(): FloorStyle {
+    return this.floorStyle;
+  }
+
+  setFloorStyle(style: FloorStyle): void {
+    if (this.floorStyle === style) return;
+    this.floorStyle = style;
+    this.staticPlacements = buildStaticStudioPlacements(style);
+    this.invalidateBake();
   }
 
   resizeDisplay(viewportW: number, viewportH: number, dpr = window.devicePixelRatio || 1): void {
