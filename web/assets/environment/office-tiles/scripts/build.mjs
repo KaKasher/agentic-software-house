@@ -68,23 +68,25 @@ function faceLightScore(x, y, xMin, xMax, yMin, yMax) {
 // ============================================================================
 
 const CALM_WOOD = [
-  { key: 'WOOD_HI',    rgba: [232, 208, 169, 255], crease: 'WOOD_MID' },   // #E8D0A9 soft sunlit birch
-  { key: 'WOOD_LIGHT', rgba: [223, 195, 152, 255], crease: 'WOOD_MID' },   // #DFC398 primary blonde oak
-  { key: 'WOOD_MID',   rgba: [212, 181, 136, 255], crease: 'WOOD_SEAM' },  // #D4B588 gentle alt wide plank
-  { key: 'WOOD_SEAM',  rgba: [186, 151, 106, 255], crease: 'WOOD_EDGE' },  // #BA976A whisper-soft plank seam
-  { key: 'WOOD_EDGE',  rgba: [154, 118, 78, 255],  crease: 'INK' },        // #9A764E cutaway deck edge only
+  { key: 'WOOD_HI',    rgba: [239, 219, 184, 255], crease: 'WOOD_LIGHT' }, // #EFDBB8 delicate sunlit grain glint
+  { key: 'WOOD_LIGHT', rgba: [227, 201, 159, 255], crease: 'WOOD_MID' },   // #E3C99F unified bright blonde oak
+  { key: 'WOOD_MID',   rgba: [216, 187, 143, 255], crease: 'WOOD_SEAM' },  // #D8BB8F subtle grain streak / knot
+  { key: 'WOOD_SEAM',  rgba: [197, 165, 121, 255], crease: 'WOOD_EDGE' },  // #C5A579 whisper-soft plank seam
+  { key: 'WOOD_EDGE',  rgba: [158, 122, 82, 255],  crease: 'INK' },        // #9E7A52 cutaway deck edge only
 ];
 
 const STUDIO_TILE = [
-  { key: 'TILE_LIGHT', rgba: [229, 220, 203, 255], crease: 'TILE_MID' },   // #E5DCCB sunlit warm travertine
-  { key: 'TILE_MID',   rgba: [219, 208, 188, 255], crease: 'TILE_GROUT' }, // #DBD0BC calm alternating slab
-  { key: 'TILE_GROUT', rgba: [194, 181, 158, 255], crease: 'SLATE_MID' },  // #C2B59E soft architectural grout
+  { key: 'TILE_HI',    rgba: [242, 235, 220, 255], crease: 'TILE_LIGHT' }, // #F2EBDC delicate sunlit mica / rim
+  { key: 'TILE_LIGHT', rgba: [232, 224, 208, 255], crease: 'TILE_MID' },   // #E8E0D0 unified bright travertine
+  { key: 'TILE_MID',   rgba: [220, 210, 191, 255], crease: 'TILE_GROUT' }, // #DCD2BF subtle stone mineral fleck
+  { key: 'TILE_GROUT', rgba: [201, 189, 168, 255], crease: 'SLATE_MID' },  // #C9BDA8 whisper-soft tile grout
 ];
 
 const LOFT_CONCRETE = [
-  { key: 'CONC_LIGHT', rgba: [194, 190, 182, 255], crease: 'CONC_MID' },   // #C2BEB6 smooth matte concrete
-  { key: 'CONC_MID',   rgba: [183, 179, 170, 255], crease: 'CONC_SEAM' },  // #B7B3AA gentle trowel cloud
-  { key: 'CONC_SEAM',  rgba: [158, 153, 144, 255], crease: 'SLATE_MID' },  // #9E9990 soft expansion joint
+  { key: 'CONC_HI',    rgba: [212, 208, 200, 255], crease: 'CONC_LIGHT' }, // #D4D0C8 subtle sunlit sheen
+  { key: 'CONC_LIGHT', rgba: [201, 197, 189, 255], crease: 'CONC_MID' },   // #C9C5BD unified bright loft concrete
+  { key: 'CONC_MID',   rgba: [188, 184, 175, 255], crease: 'CONC_SEAM' },  // #BCB8AF architectural tie-dimple / mark
+  { key: 'CONC_SEAM',  rgba: [168, 163, 154, 255], crease: 'SLATE_MID' },  // #A8A39A crisp thin expansion joint
 ];
 
 const SLATE_PLINTH = [
@@ -104,7 +106,7 @@ const POND_WATER_SWATCHES = [
   { key: 'WATER_ABYSS', rgba: [24, 76, 120, 255],   crease: 'WATER_ABYSS' }, // #184C78 deepest pond shadow
 ];
 
-// 1. Calm Wide-Plank Scandinavian Blonde Oak (long flowing 48-vox boards, whisper-soft seams)
+// 1. Uniform Bright Blonde Oak Wide Planks + sparse handcrafted grain & knot micro-details
 const WIDE_PLANK_JOINTS = [14, 38];
 
 function shadeBlondeOakTop(x, y, idx) {
@@ -112,9 +114,32 @@ function shadeBlondeOakTop(x, y, idx) {
   const localY = y % 24;
   const jointX = WIDE_PLANK_JOINTS[row];
 
+  // Whisper-soft plank seams & staggered butt-joints
   if (localY === 0 || x === jointX) return idx.WOOD_SEAM;
-  if (idx.WOOD_HI && localY === 1 && row === 0) return idx.WOOD_HI;
-  return row === 0 ? idx.WOOD_LIGHT : idx.WOOD_MID;
+
+  // Tiny subtle wooden peg dots flanking butt-joints (visible up close, whisper-quiet afar)
+  if (
+    (x === (jointX + 2) % 48 || x === (jointX + 46) % 48) &&
+    (localY === 5 || localY === 19)
+  ) {
+    return idx.WOOD_MID;
+  }
+
+  // Handcrafted delicate wood-grain strokes (low contrast, non-cluttered)
+  if (row === 0) {
+    if (localY === 7 && x >= 22 && x <= 31) return idx.WOOD_MID;
+    if (localY === 16 && x >= 4 && x <= 10) return idx.WOOD_MID;
+    if (localY === 12 && x >= 34 && x <= 42) return idx.WOOD_HI ?? idx.WOOD_LIGHT;
+  } else {
+    // Tiny subtle knot accent on lower wide plank
+    if (localY === 11 && x === 20) return idx.WOOD_SEAM;
+    if ((localY === 10 || localY === 12) && x >= 19 && x <= 21) return idx.WOOD_MID;
+    if (localY === 11 && (x === 18 || x === 22)) return idx.WOOD_MID;
+    if (localY === 18 && x >= 6 && x <= 14) return idx.WOOD_MID;
+    if (localY === 6 && x >= 27 && x <= 34) return idx.WOOD_HI ?? idx.WOOD_LIGHT;
+  }
+
+  return idx.WOOD_LIGHT;
 }
 
 function shadeBlondeOakSide(x, y, z, xMin, xMax, yMin, yMax, idx) {
@@ -126,12 +151,37 @@ function shadeBlondeOakSide(x, y, z, xMin, xMax, yMin, yMax, idx) {
   return z === 11 ? idx.WOOD_SEAM : edgeDark;
 }
 
-// 2. Minimal Sunlit Travertine / Matte Studio Tile (clean 24x24 architectural slabs)
+// 2. Uniform Sunlit Travertine Studio Tile (single bright tone + delicate mineral flecks & rim glint)
 function shadeStoneTileTop(x, y, idx) {
-  if (x % 24 === 0 || y % 24 === 0) return idx.TILE_GROUT;
-  const tx = Math.floor(x / 24);
-  const ty = Math.floor(y / 24);
-  return ((tx + ty) & 1) === 0 ? idx.TILE_LIGHT : idx.TILE_MID;
+  const lx = x % 24;
+  const ly = y % 24;
+  if (lx === 0 || ly === 0) return idx.TILE_GROUT;
+
+  // Delicate sunlit catchlight along a short portion of each slab's upper lip
+  const hi = idx.TILE_HI ?? idx.TILE_LIGHT;
+  if (ly === 1 && lx >= 3 && lx <= 10) return hi;
+
+  // Sparse handcrafted travertine mineral flecks (differ slightly across quadrants to avoid rigid grids)
+  const q = (Math.floor(x / 24) & 1) + ((Math.floor(y / 24) & 1) << 1);
+  if (q === 0) {
+    if ((lx === 7 && ly === 9) || (lx === 8 && ly === 9)) return idx.TILE_MID;
+    if (lx === 17 && ly === 16) return idx.TILE_MID;
+    if (lx === 14 && ly === 6) return hi;
+  } else if (q === 1) {
+    if ((lx === 13 && ly === 12) || (lx === 14 && ly === 12)) return idx.TILE_MID;
+    if (lx === 6 && ly === 18) return idx.TILE_MID;
+    if (lx === 18 && ly === 8) return hi;
+  } else if (q === 2) {
+    if ((lx === 10 && ly === 15) || (lx === 11 && ly === 15)) return idx.TILE_MID;
+    if (lx === 19 && ly === 7) return idx.TILE_MID;
+    if (lx === 7 && ly === 6) return hi;
+  } else {
+    if ((lx === 15 && ly === 10) || (lx === 16 && ly === 10)) return idx.TILE_MID;
+    if (lx === 8 && ly === 19) return idx.TILE_MID;
+    if (lx === 12 && ly === 17) return hi;
+  }
+
+  return idx.TILE_LIGHT;
 }
 
 function shadeStoneTileSide(x, y, z, xMin, xMax, yMin, yMax, idx) {
@@ -141,10 +191,22 @@ function shadeStoneTileSide(x, y, z, xMin, xMax, yMin, yMax, idx) {
   return idx.TILE_GROUT;
 }
 
-// 3. Smooth Matte Loft Concrete (giant 48x48 poured studio slabs — zero visual noise!)
+// 3. Uniform Bright Matte Loft Concrete (48x48 poured slab + architectural tie-dimples & micro trowel marks)
 function shadeLoftConcreteTop(x, y, idx) {
   if (x === 0 || y === 0) return idx.CONC_SEAM;
-  if (x === 47 || y === 47) return idx.CONC_MID;
+
+  // Classic architectural concrete tie-hole dimples neatly inset near the 4 corners
+  const nearX = (x === 5 || x === 6 || x === 42 || x === 43);
+  const nearY = (y === 5 || y === 6 || y === 42 || y === 43);
+  if (nearX && nearY) return idx.CONC_MID;
+
+  // Ultra-subtle handcrafted aggregate / sunlit trowel whispers
+  const hi = idx.CONC_HI ?? idx.CONC_LIGHT;
+  if (y === 16 && x >= 19 && x <= 24) return hi;
+  if (y === 31 && x >= 12 && x <= 16) return idx.CONC_MID;
+  if (y === 24 && x >= 33 && x <= 36) return idx.CONC_MID;
+  if (x === 28 && y === 12) return idx.CONC_MID;
+
   return idx.CONC_LIGHT;
 }
 
@@ -216,13 +278,14 @@ function buildWoodFloor() {
   // State 3: loft_slate — smooth matte 48x48 warm concrete slabs
   const loftSlate = makeFloorSlab(shadeLoftConcreteTop, shadeLoftConcreteSide, idx.CONC_SEAM);
 
-  // State 4: rug_tile — seamless unified plush sage studio carpet (sits 1-vox proud at z = 12)
+  // State 4: rug_tile — uniform plush sage studio carpet with delicate staggered weave stitches (z = 12)
   const rugTile = makeFloorSlab(shadeBlondeOakTop, shadeBlondeOakSide, idx.WOOD_EDGE);
   for (let y = 0; y <= 47; y++) {
-    const rib = (y % 8) < 2;
-    const col = rib ? idx.SAGE_MID : idx.SAGE_LIGHT;
     for (let x = 0; x <= 47; x++) {
-      rugTile.set(x, y, 12, col);
+      const stitchRow = (y % 6 === 2);
+      const stitchOffset = ((Math.floor(y / 6) & 1) * 6);
+      const isStitch = stitchRow && (((x + stitchOffset) % 12) < 3);
+      rugTile.set(x, y, 12, isStitch ? idx.SAGE_MID : idx.SAGE_LIGHT);
     }
   }
 
@@ -427,12 +490,16 @@ function buildPondCurb() {
       // Wet darkened stone rim facing the aqua pond water
       { key: 'STONE_WET_MID',  rgba: [122, 118, 104, 255], crease: 'STONE_WET_DARK' }, // #7A7668 damp stone
       { key: 'STONE_WET_DARK', rgba: [78, 83, 79, 255],    crease: 'INK' },            // #4E534F waterline wet moss-stone
-      // Calm studio floor apron swatches (matching wood_floor's 3 clean styles!)
-      { key: 'WOOD_LIGHT', rgba: [223, 195, 152, 255], crease: 'WOOD_MID' },
-      { key: 'WOOD_MID',   rgba: [212, 181, 136, 255], crease: 'WOOD_SEAM' },
-      { key: 'WOOD_SEAM',  rgba: [186, 151, 106, 255], crease: 'INK' },
-      ...STUDIO_TILE,
-      ...LOFT_CONCRETE,
+      // Calm studio floor apron swatches (exact match to wood_floor's 3 clean styles!)
+      { key: 'WOOD_LIGHT', rgba: [227, 201, 159, 255], crease: 'WOOD_MID' },
+      { key: 'WOOD_MID',   rgba: [216, 187, 143, 255], crease: 'WOOD_SEAM' },
+      { key: 'WOOD_SEAM',  rgba: [197, 165, 121, 255], crease: 'INK' },
+      { key: 'TILE_LIGHT', rgba: [232, 224, 208, 255], crease: 'TILE_MID' },
+      { key: 'TILE_MID',   rgba: [220, 210, 191, 255], crease: 'TILE_GROUT' },
+      { key: 'TILE_GROUT', rgba: [201, 189, 168, 255], crease: 'SLATE_MID' },
+      { key: 'CONC_LIGHT', rgba: [201, 197, 189, 255], crease: 'CONC_MID' },
+      { key: 'CONC_MID',   rgba: [188, 184, 175, 255], crease: 'CONC_SEAM' },
+      { key: 'CONC_SEAM',  rgba: [168, 163, 154, 255], crease: 'SLATE_MID' },
       // Exact duck swim aqua pond water
       ...POND_WATER_SWATCHES,
       // Diorama cutaway slate plinth
