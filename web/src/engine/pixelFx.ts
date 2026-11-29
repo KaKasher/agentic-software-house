@@ -94,6 +94,8 @@ function normalizeAsciiUpper(text: string): string {
     .toUpperCase();
 }
 
+let activePxScale = 1;
+
 function setPx(
   img: Uint8ClampedArray,
   W: number,
@@ -102,12 +104,32 @@ function setPx(
   y: number,
   rgb: RGB
 ): void {
-  if (x < 0 || x >= W || y < 0 || y >= H) return;
-  const p = (y * W + x) * 4;
-  img[p] = rgb[0];
-  img[p + 1] = rgb[1];
-  img[p + 2] = rgb[2];
-  img[p + 3] = 255;
+  const s = activePxScale;
+  if (s === 1) {
+    if (x < 0 || x >= W || y < 0 || y >= H) return;
+    const p = (y * W + x) * 4;
+    img[p] = rgb[0];
+    img[p + 1] = rgb[1];
+    img[p + 2] = rgb[2];
+    img[p + 3] = 255;
+    return;
+  }
+  const px0 = x * s;
+  const py0 = y * s;
+  const xStart = Math.max(0, px0);
+  const xEnd = Math.min(W - 1, px0 + s - 1);
+  const yStart = Math.max(0, py0);
+  const yEnd = Math.min(H - 1, py0 + s - 1);
+  for (let py = yStart; py <= yEnd; py++) {
+    const rowOff = py * W;
+    for (let px = xStart; px <= xEnd; px++) {
+      const p = (rowOff + px) * 4;
+      img[p] = rgb[0];
+      img[p + 1] = rgb[1];
+      img[p + 2] = rgb[2];
+      img[p + 3] = 255;
+    }
+  }
 }
 
 function fillRect(
@@ -120,10 +142,15 @@ function fillRect(
   h: number,
   rgb: RGB
 ): void {
-  const xStart = Math.max(0, x0);
-  const xEnd = Math.min(W - 1, x0 + w - 1);
-  const yStart = Math.max(0, y0);
-  const yEnd = Math.min(H - 1, y0 + h - 1);
+  const s = activePxScale;
+  const px0 = x0 * s;
+  const py0 = y0 * s;
+  const pw = w * s;
+  const ph = h * s;
+  const xStart = Math.max(0, px0);
+  const xEnd = Math.min(W - 1, px0 + pw - 1);
+  const yStart = Math.max(0, py0);
+  const yEnd = Math.min(H - 1, py0 + ph - 1);
   for (let y = yStart; y <= yEnd; y++) {
     const rowOff = y * W;
     for (let x = xStart; x <= xEnd; x++) {
@@ -393,10 +420,20 @@ function drawBubble1x(
 
       const zSmallY = Math.round(tailTipY - 1 - cycle1 * 0.85);
       const zSmallX = cx + 2 + Math.round(Math.sin(timeSec * 2.2 + seed) * 1.4);
+      drawPattern(img, W, H, zSmallX + 1, zSmallY - 1, ['111', '010', '111'], INK);
       drawPattern(img, W, H, zSmallX, zSmallY - 2, ['111', '010', '111'], SLEEP_AQUA);
 
       const zBigY = Math.round(tailTipY - 6 - cycle2 * 0.9);
       const zBigX = cx - 4 + Math.round(Math.cos(timeSec * 2.0 + seed) * 1.6);
+      drawPattern(
+        img,
+        W,
+        H,
+        zBigX + 1,
+        zBigY - 3,
+        ['1111', '0010', '0100', '1000', '1111'],
+        INK
+      );
       drawPattern(
         img,
         W,
@@ -506,89 +543,99 @@ export function drawDuckOverlay1x(
   duck: DuckEntity,
   isSelected: boolean,
   isHovered: boolean,
-  timeSec: number
+  timeSec: number,
+  pxScale = 1
 ): void {
-  const cx = Math.round(screenX);
+  const s = Math.max(1, Math.round(pxScale));
+  const logicalW = Math.floor(W / s);
+  const logicalH = Math.floor(H / s);
+  const cx = Math.round(screenX / s);
+  const headY = Math.round(headTopY / s);
   const seed = hashId(duck.id);
 
-  let stackTopY = headTopY - 6;
+  activePxScale = s;
+  try {
+    let stackTopY = headY - 5;
 
-  if (duck.bubble.kind !== 'none') {
-    const bubbleTop = drawBubble1x(
-      imgBytes,
-      W,
-      H,
-      cx,
-      headTopY - 6,
-      duck.bubble.kind,
-      timeSec,
-      seed
-    );
-    stackTopY = bubbleTop - 3;
-  }
-
-  if (isSelected || isHovered) {
-    const label = normalizeAsciiUpper(duck.profile.shortName);
-    const textW = measurePixelText1x(label);
-    const padX = 3;
-    const padY = 2;
-    const pillW = textW + padX * 2 + 2;
-    const pillH = 5 + padY * 2 + 2;
-
-    const pillLeft = Math.max(2, Math.min(W - pillW - 2, cx - (pillW >> 1)));
-    const minTop = isSelected ? 9 : 2;
-    const pillTop = Math.max(minTop, Math.min(H - pillH - 2, stackTopY - pillH));
-    const pillRight = pillLeft + pillW - 1;
-    const pillBottom = pillTop + pillH - 1;
-
-    const borderRGB = isSelected ? GOLD : CREAM;
-    const textRGB = isSelected ? GOLD_HI : CREAM;
-
-    // 1px outer drop-ink edge for strong readability over sunlit walls & floors
-    fillRect(imgBytes, W, H, pillLeft + 1, pillBottom + 1, pillW - 2, 1, INK);
-
-    // Dark-plum interior + subtle top sheen
-    fillRect(imgBytes, W, H, pillLeft + 1, pillTop + 1, pillW - 2, pillH - 2, PILL_BG);
-    fillRect(imgBytes, W, H, pillLeft + 1, pillTop + 1, pillW - 2, 1, PILL_TOP_SHEEN);
-
-    // Sharp 1px gold (selected) or cream (hovered) border
-    fillRect(imgBytes, W, H, pillLeft, pillTop, pillW, 1, borderRGB);
-    fillRect(imgBytes, W, H, pillLeft, pillBottom, pillW, 1, borderRGB);
-    fillRect(imgBytes, W, H, pillLeft, pillTop, 1, pillH, borderRGB);
-    fillRect(imgBytes, W, H, pillRight, pillTop, 1, pillH, borderRGB);
-
-    // Crisp 3x5 pixel name
-    drawPixelText1x(
-      imgBytes,
-      W,
-      H,
-      label,
-      pillLeft + 1 + padX,
-      pillTop + 1 + padY,
-      textRGB
-    );
-
-    if (isSelected) {
-      // Tiny bobbing warm-gold downward pointer triangle above the selected duck
-      const triBob = Math.round(Math.sin(timeSec * 6.5) * 1.1);
-      const tipX = Math.max(4, Math.min(W - 5, cx));
-      const tipY = Math.max(4, pillTop - 2 + triBob);
-
-      // 1px dark-plum outline around gold 5x3 triangle
-      fillRect(imgBytes, W, H, tipX - 3, tipY - 3, 7, 1, INK);
-      setPx(imgBytes, W, H, tipX - 3, tipY - 2, INK);
-      setPx(imgBytes, W, H, tipX + 3, tipY - 2, INK);
-      setPx(imgBytes, W, H, tipX - 2, tipY - 1, INK);
-      setPx(imgBytes, W, H, tipX + 2, tipY - 1, INK);
-      setPx(imgBytes, W, H, tipX - 1, tipY, INK);
-      setPx(imgBytes, W, H, tipX + 1, tipY, INK);
-      setPx(imgBytes, W, H, tipX, tipY + 1, INK);
-
-      // Gold fill + bright top highlight
-      fillRect(imgBytes, W, H, tipX - 2, tipY - 2, 5, 1, GOLD_HI);
-      fillRect(imgBytes, W, H, tipX - 1, tipY - 1, 3, 1, GOLD);
-      setPx(imgBytes, W, H, tipX, tipY, GOLD);
+    if (duck.bubble.kind !== 'none') {
+      const bubbleTop = drawBubble1x(
+        imgBytes,
+        W,
+        H,
+        cx,
+        headY - 5,
+        duck.bubble.kind,
+        timeSec,
+        seed
+      );
+      stackTopY = bubbleTop - 3;
     }
+
+    if (isSelected || isHovered) {
+      const label = normalizeAsciiUpper(duck.profile.shortName);
+      const textW = measurePixelText1x(label);
+      const padX = 3;
+      const padY = 2;
+      const pillW = textW + padX * 2 + 2;
+      const pillH = 5 + padY * 2 + 2;
+
+      const pillLeft = Math.max(2, Math.min(logicalW - pillW - 2, cx - (pillW >> 1)));
+      const minTop = isSelected ? 9 : 2;
+      const pillTop = Math.max(minTop, Math.min(logicalH - pillH - 2, stackTopY - pillH));
+      const pillRight = pillLeft + pillW - 1;
+      const pillBottom = pillTop + pillH - 1;
+
+      const borderRGB = isSelected ? GOLD : CREAM;
+      const textRGB = isSelected ? GOLD_HI : CREAM;
+
+      // 1px outer drop-ink edge for strong readability over sunlit walls & floors
+      fillRect(imgBytes, W, H, pillLeft + 1, pillBottom + 1, pillW - 2, 1, INK);
+
+      // Dark-plum interior + subtle top sheen
+      fillRect(imgBytes, W, H, pillLeft + 1, pillTop + 1, pillW - 2, pillH - 2, PILL_BG);
+      fillRect(imgBytes, W, H, pillLeft + 1, pillTop + 1, pillW - 2, 1, PILL_TOP_SHEEN);
+
+      // Sharp 1px gold (selected) or cream (hovered) border
+      fillRect(imgBytes, W, H, pillLeft, pillTop, pillW, 1, borderRGB);
+      fillRect(imgBytes, W, H, pillLeft, pillBottom, pillW, 1, borderRGB);
+      fillRect(imgBytes, W, H, pillLeft, pillTop, 1, pillH, borderRGB);
+      fillRect(imgBytes, W, H, pillRight, pillTop, 1, pillH, borderRGB);
+
+      // Crisp 3x5 pixel name
+      drawPixelText1x(
+        imgBytes,
+        W,
+        H,
+        label,
+        pillLeft + 1 + padX,
+        pillTop + 1 + padY,
+        textRGB
+      );
+
+      if (isSelected) {
+        // Tiny bobbing warm-gold downward pointer triangle above the selected duck
+        const triBob = Math.round(Math.sin(timeSec * 6.5) * 1.1);
+        const tipX = Math.max(4, Math.min(logicalW - 5, cx));
+        const tipY = Math.max(4, pillTop - 2 + triBob);
+
+        // 1px dark-plum outline around gold 5x3 triangle
+        fillRect(imgBytes, W, H, tipX - 3, tipY - 3, 7, 1, INK);
+        setPx(imgBytes, W, H, tipX - 3, tipY - 2, INK);
+        setPx(imgBytes, W, H, tipX + 3, tipY - 2, INK);
+        setPx(imgBytes, W, H, tipX - 2, tipY - 1, INK);
+        setPx(imgBytes, W, H, tipX + 2, tipY - 1, INK);
+        setPx(imgBytes, W, H, tipX - 1, tipY, INK);
+        setPx(imgBytes, W, H, tipX + 1, tipY, INK);
+        setPx(imgBytes, W, H, tipX, tipY + 1, INK);
+
+        // Gold fill + bright top highlight
+        fillRect(imgBytes, W, H, tipX - 2, tipY - 2, 5, 1, GOLD_HI);
+        fillRect(imgBytes, W, H, tipX - 1, tipY - 1, 3, 1, GOLD);
+        setPx(imgBytes, W, H, tipX, tipY, GOLD);
+      }
+    }
+  } finally {
+    activePxScale = 1;
   }
 }
 
@@ -700,18 +747,23 @@ export class PixelConfetti {
     }
   }
 
-  draw(imgBytes: Uint8ClampedArray, W: number, H: number, timeSec: number): void {
+  draw(imgBytes: Uint8ClampedArray, W: number, H: number, timeSec: number, pxScale = 1): void {
     const list = this.particles;
+    const sw = Math.max(2, 2 * pxScale);
+    const shTall = Math.max(2, 2 * pxScale);
+    const shFlat = Math.max(1, pxScale);
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
       if (!p.active) continue;
       const px = Math.round(p.x);
       const py = Math.round(p.y);
-      if (px < -1 || px >= W || py < -1 || py >= H) continue;
+      if (px < -sw || px >= W || py < -shTall || py >= H) continue;
       const tumble = Math.sin(timeSec * 6.5 + p.phase);
-      const h = tumble > -0.2 ? 2 : 1;
+      const h = tumble > -0.2 ? shTall : shFlat;
       const rgb = CONFETTI_PALETTE[p.colorIdx];
-      fillRect(imgBytes, W, H, px, py, 2, h, rgb);
+      // Subtle 1px ink outline shadow under confetti so colors pop cleanly on sunlit linen
+      fillRect(imgBytes, W, H, px + 1, py + 1, sw, h, INK);
+      fillRect(imgBytes, W, H, px, py, sw, h, rgb);
     }
   }
 
@@ -721,9 +773,10 @@ export class PixelConfetti {
     H: number,
     active: boolean,
     dtSec: number,
-    timeSec: number
+    timeSec: number,
+    pxScale = 1
   ): void {
     this.update(active, dtSec, timeSec);
-    this.draw(imgBytes, W, H, timeSec);
+    this.draw(imgBytes, W, H, timeSec, pxScale);
   }
 }

@@ -1,4 +1,5 @@
 import { COLLEAGUE_ROSTER } from '../data/roster';
+import type { CameraViewState } from '../engine/cameraViewport';
 import type {
   CameraPreset,
   ColleagueProfile,
@@ -13,14 +14,15 @@ import { DuckInspectorCanvas } from './inspectorCanvas';
 export interface HudCallbacks {
   onScenarioChange: (preset: ScenarioPreset) => void;
   onCameraChange: (preset: CameraPreset) => void;
+  onZoomStep: (direction: 1 | -1) => void;
+  onResetView: () => void;
   onTogglePause: () => void;
   onCycleSpeed: () => void;
-  onSelectDuck: (duckId: string | null) => void;
+  onSelectDuck: (duckId: string | null, fromRoster?: boolean) => void;
+  onToggleFollow: (duckId: string) => void;
   onCommandDuck: (duckId: string, cmd: DuckCommand) => void;
 }
 
-const OFFICE_W = 600;
-const OFFICE_H = 360;
 const MAX_ACTIVITY_ITEMS = 5;
 
 const SCENARIO_OPTIONS: ReadonlyArray<{ id: ScenarioPreset; label: string }> = [
@@ -28,14 +30,14 @@ const SCENARIO_OPTIONS: ReadonlyArray<{ id: ScenarioPreset; label: string }> = [
   { id: 'sprint', label: 'Sprint' },
   { id: 'rework', label: 'Rework!' },
   { id: 'celebrate', label: 'Ship!' },
-  { id: 'pond_break', label: 'Pond Break' },
+  { id: 'pond_break', label: 'Pond' },
 ];
 
 const CAMERA_OPTIONS: ReadonlyArray<{ id: CameraPreset; label: string }> = [
-  { id: 'se', label: 'Iso SE' },
-  { id: 'sw', label: 'Iso SW' },
-  { id: 'nw', label: 'Iso NW' },
-  { id: 'ne', label: 'Iso NE' },
+  { id: 'se', label: 'SE' },
+  { id: 'sw', label: 'SW' },
+  { id: 'nw', label: 'NW' },
+  { id: 'ne', label: 'NE' },
 ];
 
 const COMMAND_OPTIONS: ReadonlyArray<{ id: DuckCommand; label: string }> = [
@@ -72,29 +74,16 @@ interface BadgeState {
 const TIMESTAMP_PREFIX_RE = /^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?(?:\s*[·\-–:]\s*|\s+)(.*)$/;
 
 function getActivityBadge(duck: DuckEntity): BadgeState {
-  if (duck.action === 'swim' || duck.inWater) {
-    return { label: 'swimming', tone: 'swim' };
-  }
-  if (duck.action === 'code') {
-    return { label: 'coding', tone: 'code' };
-  }
-  if (duck.action === 'sleep') {
-    return { label: 'napping', tone: 'nap' };
-  }
-  if (duck.action === 'talk') {
-    return { label: 'chatting', tone: 'chat' };
-  }
-  if (duck.action === 'wave') {
-    return { label: 'waving', tone: 'wave' };
-  }
-  if (duck.action === 'jump') {
-    return { label: 'shipping!', tone: 'celebrate' };
-  }
+  if (duck.action === 'swim' || duck.inWater) return { label: 'swimming', tone: 'swim' };
+  if (duck.action === 'code') return { label: 'coding', tone: 'code' };
+  if (duck.action === 'sleep') return { label: 'napping', tone: 'nap' };
+  if (duck.action === 'talk') return { label: 'chatting', tone: 'chat' };
+  if (duck.action === 'wave') return { label: 'waving', tone: 'wave' };
+  if (duck.action === 'jump') return { label: 'shipping!', tone: 'celebrate' };
   if (duck.action === 'think') {
-    if (duck.goal === 'kanban') {
-      return { label: 'kanban', tone: 'kanban' };
-    }
-    return { label: 'thinking', tone: 'think' };
+    return duck.goal === 'kanban'
+      ? { label: 'kanban', tone: 'kanban' }
+      : { label: 'thinking', tone: 'think' };
   }
   if (duck.action === 'walk') {
     if (duck.goal === 'coffee') return { label: 'coffee', tone: 'coffee' };
@@ -103,17 +92,13 @@ function getActivityBadge(duck: DuckEntity): BadgeState {
     if (duck.goal === 'nap') return { label: 'to bench', tone: 'nap' };
     return { label: 'walking', tone: 'walk' };
   }
-  if (duck.goal === 'coffee') {
-    return { label: 'coffee', tone: 'coffee' };
-  }
+  if (duck.goal === 'coffee') return { label: 'coffee', tone: 'coffee' };
   return { label: 'idle', tone: 'idle' };
 }
 
 function splitTimestamp(raw: string): { time: string; text: string } {
   const m = TIMESTAMP_PREFIX_RE.exec(raw.trim());
-  if (m && m[1] && m[2]) {
-    return { time: m[1], text: m[2] };
-  }
+  if (m && m[1] && m[2]) return { time: m[1], text: m[2] };
   return { time: '', text: raw };
 }
 
@@ -128,69 +113,120 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-function createIconSvg(kind: 'pause' | 'play'): SVGSVGElement {
+/** Crisp pixel-art duck mascot SVG for the studio nameplate & loading card */
+function createPixelDuckEmblem(): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 12 12');
+  svg.setAttribute('shape-rendering', 'crispEdges');
   svg.setAttribute('aria-hidden', 'true');
-  svg.classList.add('btn-icon');
-  if (kind === 'pause') {
-    const r1 = document.createElementNS(ns, 'rect');
-    r1.setAttribute('x', '2');
-    r1.setAttribute('y', '1.5');
-    r1.setAttribute('width', '2.8');
-    r1.setAttribute('height', '9');
-    r1.setAttribute('rx', '0.8');
-    const r2 = document.createElementNS(ns, 'rect');
-    r2.setAttribute('x', '7.2');
-    r2.setAttribute('y', '1.5');
-    r2.setAttribute('width', '2.8');
-    r2.setAttribute('height', '9');
-    r2.setAttribute('rx', '0.8');
-    svg.append(r1, r2);
-  } else {
-    const poly = document.createElementNS(ns, 'polygon');
-    poly.setAttribute('points', '2.5,1.5 10.5,6 2.5,10.5');
-    svg.append(poly);
+  svg.classList.add('brand-duck-icon');
+
+  const rects: Array<[number, number, number, number, string]> = [
+    // Outline silhouette
+    [3, 0, 5, 1, '#151220'],
+    [2, 1, 8, 2, '#151220'],
+    [1, 3, 9, 6, '#151220'],
+    [2, 9, 7, 2, '#151220'],
+    [3, 11, 5, 1, '#151220'],
+    // Crimson cap
+    [3, 1, 5, 2, '#dc2632'],
+    [4, 1, 2, 1, '#ff6a70'],
+    [2, 2, 8, 1, '#b61626'],
+    // Yellow duck head & cheek
+    [2, 3, 7, 7, '#ffd43b'],
+    [3, 3, 4, 2, '#ffe878'],
+    [2, 8, 7, 2, '#f0a61c'],
+    // Eye
+    [4, 5, 1, 2, '#151220'],
+    [4, 5, 1, 1, '#ffffff'],
+    // Orange beak poking right
+    [8, 6, 3, 2, '#f47e20'],
+    [9, 6, 2, 1, '#ffaa44'],
+    [11, 6, 1, 2, '#151220'],
+    [8, 8, 3, 1, '#151220'],
+  ];
+
+  for (const [x, y, w, h, fill] of rects) {
+    const r = document.createElementNS(ns, 'rect');
+    r.setAttribute('x', String(x));
+    r.setAttribute('y', String(y));
+    r.setAttribute('width', String(w));
+    r.setAttribute('height', String(h));
+    r.setAttribute('fill', fill);
+    svg.append(r);
   }
   return svg;
 }
 
+function createPixelIcon(kind: 'pause' | 'play' | 'follow'): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 10 10');
+  svg.setAttribute('shape-rendering', 'crispEdges');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.classList.add('px-icon');
+
+  const add = (x: number, y: number, w: number, h: number) => {
+    const r = document.createElementNS(ns, 'rect');
+    r.setAttribute('x', String(x));
+    r.setAttribute('y', String(y));
+    r.setAttribute('width', String(w));
+    r.setAttribute('height', String(h));
+    r.setAttribute('fill', 'currentColor');
+    svg.append(r);
+  };
+
+  if (kind === 'pause') {
+    add(1, 1, 3, 8);
+    add(6, 1, 3, 8);
+  } else if (kind === 'play') {
+    add(2, 1, 2, 8);
+    add(4, 2, 2, 6);
+    add(6, 3, 2, 4);
+    add(8, 4, 1, 2);
+  } else {
+    // Crisp crosshair pin icon for Follow Duck
+    add(4, 0, 2, 3);
+    add(4, 7, 2, 3);
+    add(0, 4, 3, 2);
+    add(7, 4, 3, 2);
+    add(4, 4, 2, 2);
+  }
+
+  return svg;
+}
+
 /**
- * Minimal dark studio HUD for Duck Software House.
- * Builds the top control bar, aspect-locked 600x360 isometric stage, floating
- * 6-colleague roster strip, collapsible Duck Inspector Drawer (bottom sheet on mobile),
- * and voxel asset loading overlay.
+ * Cozy, full-bleed floating pixel-studio HUD.
+ * No boxed stage or dark SaaS chrome — floating warm parchment & ink plaques
+ * sit cleanly over the 100vw x 100dvh native 1.0x isometric studio canvas.
  */
 export class StudioHud {
   private readonly callbacks: HudCallbacks;
 
-  // Stage handles
-  private readonly stageViewportEl: HTMLElement;
-  private readonly stageFrameEl: HTMLDivElement;
   private readonly officeCanvas: HTMLCanvasElement;
-  private readonly pausedPillEl: HTMLDivElement;
-  private readonly resizeObserver: ResizeObserver;
-  private lastCanvasCssW = -1;
-  private lastCanvasCssH = -1;
+  private readonly pausedBannerEl: HTMLDivElement;
+  private readonly navHintEl: HTMLDivElement;
 
-  // Top bar handles
   private readonly scenarioBtns = new Map<ScenarioPreset, HTMLButtonElement>();
   private readonly cameraBtns = new Map<CameraPreset, HTMLButtonElement>();
+  private readonly zoomReadoutBtn: HTMLButtonElement;
+  private readonly zoomFitBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
   private readonly pauseIconSlot: HTMLSpanElement;
   private readonly pauseLabelEl: HTMLSpanElement;
   private readonly speedBtn: HTMLButtonElement;
 
-  // Roster strip handles
-  private readonly rosterStripEl: HTMLDivElement;
+  private readonly rosterDockEl: HTMLElement;
   private readonly rosterPills = new Map<string, RosterPillHandle>();
 
-  // Inspector drawer handles
   private readonly drawerBackdropEl: HTMLDivElement;
-  private readonly inspectorDrawerEl: HTMLElement;
+  private readonly inspectorCardEl: HTMLElement;
   private readonly inspectorCanvas: DuckInspectorCanvas;
   private readonly inspectorActionChipEl: HTMLSpanElement;
+  private readonly inspectorFollowBtn: HTMLButtonElement;
+  private readonly inspectorFollowLabelEl: HTMLSpanElement;
   private readonly inspectorNameEl: HTMLHeadingElement;
   private readonly inspectorRoleEl: HTMLSpanElement;
   private readonly inspectorModelEl: HTMLSpanElement;
@@ -202,17 +238,19 @@ export class StudioHud {
   private readonly activityRows: ActivityRowHandle[] = [];
   private readonly activityEmptyEl: HTMLParagraphElement;
 
-  // Loading overlay handles
   private readonly loadingOverlayEl: HTMLDivElement;
   private readonly loadingFillEl: HTMLDivElement;
   private readonly loadingCountEl: HTMLSpanElement;
   private readonly loadingPctEl: HTMLSpanElement;
 
-  // Diff-update state caches (avoid unnecessary DOM writes at 60fps)
+  // Diff caches to eliminate redundant DOM writes during 60fps loop
   private lastScenario: ScenarioPreset | null = null;
   private lastCamera: CameraPreset | null = null;
   private lastPaused: boolean | null = null;
   private lastSpeed: number | null = null;
+  private lastZoomPct = -1;
+  private lastDefaultView: boolean | null = null;
+  private lastFollowing: boolean | null = null;
   private currentSelectedId: string | null = null;
   private lastDrawerOpen: boolean | null = null;
   private lastInspectedProfileId: string | null = null;
@@ -229,132 +267,163 @@ export class StudioHud {
 
     const root = createEl('div', 'studio-root');
 
-    // ── 1. Top Studio Bar ──────────────────────────────────────────────────
-    const topbar = createEl('header', 'studio-topbar');
+    // 1. Full-Bleed Canvas
+    this.officeCanvas = createEl('canvas');
+    this.officeCanvas.id = 'office-canvas';
+    root.append(this.officeCanvas);
 
-    const brand = createEl('div', 'topbar-brand');
-    const brandBadge = createEl('span', 'brand-badge');
-    brandBadge.setAttribute('aria-hidden', 'true');
-    const brandHeading = createEl('h1', 'brand-heading');
-    brandHeading.append(
-      createEl('span', undefined, 'Duck Software House'),
-      createEl('span', 'brand-sep', '·'),
-      createEl('span', 'brand-sub', 'Sandbox')
-    );
-    brand.append(brandBadge, brandHeading);
+    // 2. Floating HUD Layer
+    const hudLayer = createEl('div', 'hud-layer');
 
-    const scenarioGroup = createEl('div', 'topbar-scenarios');
-    scenarioGroup.setAttribute('role', 'group');
-    scenarioGroup.setAttribute('aria-label', 'Scenario presets');
+    // ── Top-Left: Studio Brand Nameplate + Scenario Switcher ──────────────
+    const topLeft = createEl('div', 'hud-top-left');
+
+    const brandPlaque = createEl('div', 'hud-tray brand-plaque');
+    const title = createEl('h1', 'brand-title', 'Duck House');
+    const tag = createEl('span', 'brand-tag', 'Sandbox');
+    brandPlaque.append(createPixelDuckEmblem(), title, tag);
+
+    const scenarioTray = createEl('div', 'hud-tray scenario-tray');
+    scenarioTray.setAttribute('role', 'group');
+    scenarioTray.setAttribute('aria-label', 'Studio scenarios');
     for (const opt of SCENARIO_OPTIONS) {
-      const btn = createEl('button', 'studio-btn scenario-btn', opt.label);
+      const btn = createEl('button', 'tactile-btn scenario-btn', opt.label);
       btn.type = 'button';
       btn.dataset.scenario = opt.id;
       btn.addEventListener('click', () => this.callbacks.onScenarioChange(opt.id));
       this.scenarioBtns.set(opt.id, btn);
-      scenarioGroup.append(btn);
+      scenarioTray.append(btn);
     }
 
-    const controlsGroup = createEl('div', 'topbar-controls');
+    topLeft.append(brandPlaque, scenarioTray);
 
-    const cameraGroup = createEl('div', 'topbar-cameras');
-    cameraGroup.setAttribute('role', 'group');
-    cameraGroup.setAttribute('aria-label', 'Isometric camera presets');
+    // ── Top-Right: Isometric Angle, Zoom & Playback Controls ──────────────
+    const topRight = createEl('div', 'hud-top-right');
+
+    const cameraTray = createEl('div', 'hud-tray controls-tray');
+    cameraTray.setAttribute('role', 'group');
+    cameraTray.setAttribute('aria-label', 'Camera angle and zoom');
     for (const opt of CAMERA_OPTIONS) {
-      const btn = createEl('button', 'studio-btn iso-btn', opt.label);
+      const btn = createEl('button', 'tactile-btn cam-btn', opt.label);
       btn.type = 'button';
       btn.dataset.camera = opt.id;
+      btn.title = `Snap camera to Iso ${opt.label}`;
       btn.addEventListener('click', () => this.callbacks.onCameraChange(opt.id));
       this.cameraBtns.set(opt.id, btn);
-      cameraGroup.append(btn);
+      cameraTray.append(btn);
     }
 
-    const divider = createEl('span', 'topbar-divider');
-    divider.setAttribute('aria-hidden', 'true');
+    cameraTray.append(createEl('span', 'tray-sep'));
 
-    const playbackGroup = createEl('div', 'topbar-playback');
-    this.pauseBtn = createEl('button', 'studio-btn playback-btn');
+    const zoomOutBtn = createEl('button', 'tactile-btn zoom-step-btn', '−');
+    zoomOutBtn.type = 'button';
+    zoomOutBtn.dataset.control = 'zoom-out';
+    zoomOutBtn.title = 'Zoom out (-)';
+    zoomOutBtn.setAttribute('aria-label', 'Zoom out');
+    zoomOutBtn.addEventListener('click', () => this.callbacks.onZoomStep(-1));
+
+    this.zoomReadoutBtn = createEl('button', 'tactile-btn zoom-readout-btn', '100%');
+    this.zoomReadoutBtn.type = 'button';
+    this.zoomReadoutBtn.dataset.control = 'zoom-reset';
+    this.zoomReadoutBtn.title = 'Click to reset zoom & pan (0)';
+    this.zoomReadoutBtn.addEventListener('click', () => this.callbacks.onResetView());
+
+    const zoomInBtn = createEl('button', 'tactile-btn zoom-step-btn', '+');
+    zoomInBtn.type = 'button';
+    zoomInBtn.dataset.control = 'zoom-in';
+    zoomInBtn.title = 'Zoom in (+)';
+    zoomInBtn.setAttribute('aria-label', 'Zoom in');
+    zoomInBtn.addEventListener('click', () => this.callbacks.onZoomStep(1));
+
+    this.zoomFitBtn = createEl('button', 'tactile-btn zoom-fit-btn', 'Fit');
+    this.zoomFitBtn.type = 'button';
+    this.zoomFitBtn.dataset.control = 'fit-view';
+    this.zoomFitBtn.title = 'Fit whole studio (0)';
+    this.zoomFitBtn.addEventListener('click', () => this.callbacks.onResetView());
+
+    cameraTray.append(zoomOutBtn, this.zoomReadoutBtn, zoomInBtn, this.zoomFitBtn);
+
+    const timeTray = createEl('div', 'hud-tray controls-tray');
+    timeTray.setAttribute('role', 'group');
+    timeTray.setAttribute('aria-label', 'Simulation playback');
+
+    this.pauseBtn = createEl('button', 'tactile-btn playback-btn');
     this.pauseBtn.type = 'button';
     this.pauseBtn.dataset.control = 'pause';
     this.pauseBtn.setAttribute('aria-pressed', 'false');
     this.pauseIconSlot = createEl('span');
     this.pauseIconSlot.style.display = 'inline-flex';
-    this.pauseIconSlot.append(createIconSvg('pause'));
+    this.pauseIconSlot.append(createPixelIcon('pause'));
     this.pauseLabelEl = createEl('span', undefined, 'Pause');
     this.pauseBtn.append(this.pauseIconSlot, this.pauseLabelEl);
     this.pauseBtn.addEventListener('click', () => this.callbacks.onTogglePause());
 
-    this.speedBtn = createEl('button', 'studio-btn speed-btn', '1×');
+    this.speedBtn = createEl('button', 'tactile-btn speed-btn', '1×');
     this.speedBtn.type = 'button';
     this.speedBtn.dataset.control = 'speed';
     this.speedBtn.title = 'Cycle simulation speed';
     this.speedBtn.addEventListener('click', () => this.callbacks.onCycleSpeed());
 
-    playbackGroup.append(this.pauseBtn, this.speedBtn);
-    controlsGroup.append(cameraGroup, divider, playbackGroup);
-    topbar.append(brand, scenarioGroup, controlsGroup);
+    timeTray.append(this.pauseBtn, this.speedBtn);
+    topRight.append(cameraTray, timeTray);
 
-    // ── 2. Workspace Body (Stage + Floating Roster + Collapsible Drawer) ───
-    const body = createEl('div', 'studio-body');
-    const stageColumn = createEl('div', 'studio-stage-column');
+    // ── Paused Stamp + Quiet Navigation Hint ──────────────────────────────
+    this.pausedBannerEl = createEl('div', 'paused-banner');
+    this.pausedBannerEl.setAttribute('aria-live', 'polite');
+    this.pausedBannerEl.append(createEl('span', 'paused-dot'), createEl('span', undefined, 'Paused'));
 
-    this.stageViewportEl = createEl('main', 'stage-viewport');
-    this.stageFrameEl = createEl('div', 'stage-frame');
+    this.navHintEl = createEl('div', 'nav-hint', 'Drag to pan · Scroll to zoom · Click a duck');
 
-    this.officeCanvas = createEl('canvas');
-    this.officeCanvas.id = 'office-canvas';
-    this.officeCanvas.width = OFFICE_W;
-    this.officeCanvas.height = OFFICE_H;
-
-    this.pausedPillEl = createEl('div', 'stage-paused-pill');
-    this.pausedPillEl.setAttribute('aria-live', 'polite');
-    this.pausedPillEl.append(
-      createEl('span', 'stage-paused-dot'),
-      createEl('span', undefined, 'Paused')
-    );
-
-    this.stageFrameEl.append(this.officeCanvas, this.pausedPillEl);
-    this.stageViewportEl.append(this.stageFrameEl);
-
-    // Bottom floating roster strip
-    const rosterBarWrap = createEl('nav', 'roster-bar-wrap');
-    rosterBarWrap.setAttribute('aria-label', 'Colleague roster');
-    this.rosterStripEl = createEl('div', 'roster-strip');
+    // ── Bottom-Center Floating Colleague Dock ─────────────────────────────
+    this.rosterDockEl = createEl('nav', 'hud-tray roster-dock');
+    this.rosterDockEl.setAttribute('aria-label', 'Colleague roster');
     for (const profile of COLLEAGUE_ROSTER) {
       this.createRosterPill(profile);
     }
-    rosterBarWrap.append(this.rosterStripEl);
 
-    stageColumn.append(this.stageViewportEl, rosterBarWrap);
-
-    // ── 3. Collapsible Duck Inspector Drawer ───────────────────────────────
+    // ── Floating Illustrated Colleague ID Card ────────────────────────────
     this.drawerBackdropEl = createEl('div', 'drawer-backdrop');
     this.drawerBackdropEl.setAttribute('aria-hidden', 'true');
     this.drawerBackdropEl.addEventListener('click', () => this.callbacks.onSelectDuck(null));
 
-    this.inspectorDrawerEl = createEl('aside', 'inspector-drawer');
-    this.inspectorDrawerEl.setAttribute('aria-label', 'Duck Inspector');
-    this.inspectorDrawerEl.setAttribute('aria-hidden', 'true');
+    this.inspectorCardEl = createEl('aside', 'inspector-card');
+    this.inspectorCardEl.setAttribute('aria-label', 'Colleague Card');
+    this.inspectorCardEl.setAttribute('aria-hidden', 'true');
 
-    const inspectorInner = createEl('div', 'inspector-inner');
     const drawerHandle = createEl('div', 'drawer-handle');
     drawerHandle.setAttribute('aria-hidden', 'true');
 
-    const inspectorHeader = createEl('div', 'inspector-header');
+    const header = createEl('div', 'inspector-header');
     const eyebrow = createEl('div', 'inspector-eyebrow');
     eyebrow.append(
-      createEl('span', 'inspector-eyebrow-dot'),
-      createEl('span', undefined, 'Duck Inspector')
+      createEl('span', 'inspector-eyebrow-swatch'),
+      createEl('span', undefined, 'Colleague Card')
     );
-    const closeBtn = createEl('button', 'inspector-close', '×');
+
+    const headerActions = createEl('div', 'inspector-header-actions');
+    this.inspectorFollowBtn = createEl('button', 'tactile-btn follow-btn');
+    this.inspectorFollowBtn.type = 'button';
+    this.inspectorFollowBtn.dataset.control = 'follow';
+    this.inspectorFollowBtn.title = 'Follow this colleague with the camera (F)';
+    this.inspectorFollowLabelEl = createEl('span', undefined, 'Follow');
+    this.inspectorFollowBtn.append(createPixelIcon('follow'), this.inspectorFollowLabelEl);
+    this.inspectorFollowBtn.addEventListener('click', () => {
+      if (this.currentSelectedId) {
+        this.callbacks.onToggleFollow(this.currentSelectedId);
+      }
+    });
+
+    const closeBtn = createEl('button', 'tactile-btn inspector-close', '×');
     closeBtn.type = 'button';
-    closeBtn.setAttribute('aria-label', 'Close inspector');
+    closeBtn.setAttribute('aria-label', 'Close colleague card');
     closeBtn.addEventListener('click', () => this.callbacks.onSelectDuck(null));
-    inspectorHeader.append(eyebrow, closeBtn);
 
-    const inspectorScroll = createEl('div', 'inspector-scroll');
+    headerActions.append(this.inspectorFollowBtn, closeBtn);
+    header.append(eyebrow, headerActions);
 
-    // 1.0x Live Duck Canvas Preview
+    const scrollBody = createEl('div', 'inspector-scroll');
+
+    // Live 1.0x Polaroid Portrait
     const previewWrap = createEl('div', 'inspector-preview-wrap');
     const previewFrame = createEl('div', 'inspector-preview-frame');
     const previewCanvasEl = createEl('canvas', 'inspector-canvas');
@@ -363,16 +432,13 @@ export class StudioHud {
     this.inspectorCanvas = new DuckInspectorCanvas(previewCanvasEl);
 
     this.inspectorActionChipEl = createEl('span', 'inspector-action-chip', 'idle');
-    const dragHint = createEl('span', 'inspector-drag-hint', 'Drag to turn');
+    const dragHint = createEl('span', 'inspector-drag-hint', 'Drag to spin');
     previewFrame.append(previewCanvasEl, this.inspectorActionChipEl, dragHint);
     previewWrap.append(previewFrame);
 
-    // Identity block
+    // Identity
     const identity = createEl('div', 'inspector-identity');
-    const nameRow = createEl('div', 'inspector-name-row');
-    nameRow.append(createEl('span', 'inspector-swatch'));
     this.inspectorNameEl = createEl('h2', 'inspector-name');
-    nameRow.append(this.inspectorNameEl);
 
     const pillsRow = createEl('div', 'inspector-pills');
     this.inspectorRoleEl = createEl('span', 'meta-pill role-pill');
@@ -388,18 +454,18 @@ export class StudioHud {
     this.inspectorPersonaEl = createEl('p', 'inspector-persona');
 
     identity.append(
-      nameRow,
+      this.inspectorNameEl,
       pillsRow,
       accessoryRow,
       this.inspectorStatusEl,
       this.inspectorPersonaEl
     );
 
-    // Quick Commands Grid
+    // Quick Commands
     const cmdSection = createEl('section', 'inspector-section');
     const cmdHead = createEl('div', 'inspector-section-head');
-    cmdHead.append(createEl('h3', 'inspector-section-title', 'Quick Commands'));
-    this.inspectorModeChipEl = createEl('span', 'mode-chip', 'Autonomous');
+    cmdHead.append(createEl('h3', 'inspector-section-title', 'Send To'));
+    this.inspectorModeChipEl = createEl('span', 'mode-chip', 'Auto');
     cmdHead.append(this.inspectorModeChipEl);
 
     const cmdGrid = createEl('div', 'command-grid');
@@ -417,10 +483,10 @@ export class StudioHud {
     }
     cmdSection.append(cmdHead, cmdGrid);
 
-    // Live Activity Feed
+    // Notebook Studio Log
     const activitySection = createEl('section', 'inspector-section');
     const activityHead = createEl('div', 'inspector-section-head');
-    activityHead.append(createEl('h3', 'inspector-section-title', 'Live Activity'));
+    activityHead.append(createEl('h3', 'inspector-section-title', 'Studio Notes'));
 
     const activityList = createEl('ul', 'activity-list');
     for (let i = 0; i < MAX_ACTIVITY_ITEMS; i++) {
@@ -433,30 +499,35 @@ export class StudioHud {
       activityList.append(li);
       this.activityRows.push({ li, timeEl, textEl });
     }
-    this.activityEmptyEl = createEl('p', 'activity-empty-msg', 'No recent events yet.');
+    this.activityEmptyEl = createEl('p', 'activity-empty-msg', 'No recent notes yet.');
     activitySection.append(activityHead, activityList, this.activityEmptyEl);
 
-    inspectorScroll.append(previewWrap, identity, cmdSection, activitySection);
-    inspectorInner.append(drawerHandle, inspectorHeader, inspectorScroll);
-    this.inspectorDrawerEl.append(inspectorInner);
+    scrollBody.append(previewWrap, identity, cmdSection, activitySection);
+    this.inspectorCardEl.append(drawerHandle, header, scrollBody);
 
-    body.append(stageColumn, this.drawerBackdropEl, this.inspectorDrawerEl);
+    hudLayer.append(
+      topLeft,
+      topRight,
+      this.pausedBannerEl,
+      this.navHintEl,
+      this.rosterDockEl,
+      this.drawerBackdropEl,
+      this.inspectorCardEl
+    );
 
-    // ── 4. Loading Overlay ─────────────────────────────────────────────────
+    // ── Warm Sunlit Loading Curtain ───────────────────────────────────────
     this.loadingOverlayEl = createEl('div', 'loading-overlay');
     this.loadingOverlayEl.setAttribute('role', 'status');
     this.loadingOverlayEl.setAttribute('aria-live', 'polite');
 
     const loadingCard = createEl('div', 'loading-card');
     const loadingTitleRow = createEl('div', 'loading-title-row');
-    const loadingBadge = createEl('span', 'brand-badge');
-    loadingBadge.setAttribute('aria-hidden', 'true');
     loadingTitleRow.append(
-      loadingBadge,
+      createPixelDuckEmblem(),
       createEl('h2', 'loading-title', 'Duck Software House')
     );
 
-    const loadingSub = createEl('p', 'loading-sub', 'Unpacking isometric voxel studio…');
+    const loadingSub = createEl('p', 'loading-sub', 'Setting up the sunlit voxel studio…');
     const loadingTrack = createEl('div', 'loading-track');
     this.loadingFillEl = createEl('div', 'loading-bar-fill');
     loadingTrack.append(this.loadingFillEl);
@@ -469,17 +540,10 @@ export class StudioHud {
     loadingCard.append(loadingTitleRow, loadingSub, loadingTrack, loadingMeta);
     this.loadingOverlayEl.append(loadingCard);
 
-    root.append(topbar, body, this.loadingOverlayEl);
+    root.append(hudLayer, this.loadingOverlayEl);
     mountEl.append(root);
 
-    // Default camera button highlight
     this.setCameraPreset('se');
-
-    // Crisp 5:3 office canvas sizing via ResizeObserver
-    this.resizeObserver = new ResizeObserver(() => this.resizeOfficeCanvas());
-    this.resizeObserver.observe(this.stageViewportEl);
-    this.resizeOfficeCanvas();
-
     window.addEventListener('keydown', this.onWindowKeyDown);
   }
 
@@ -487,14 +551,14 @@ export class StudioHud {
     return this.officeCanvas;
   }
 
+  public setNavHintDismissed(): void {
+    this.navHintEl.classList.add('is-faded');
+  }
+
   public setLoading(loaded: number, total: number, done: boolean): void {
     const safeTotal = Math.max(0, total);
     const safeLoaded = Math.max(0, Math.min(loaded, safeTotal || loaded));
-    const pct = done
-      ? 100
-      : safeTotal > 0
-        ? Math.round((safeLoaded / safeTotal) * 100)
-        : 0;
+    const pct = done ? 100 : safeTotal > 0 ? Math.round((safeLoaded / safeTotal) * 100) : 0;
 
     this.loadingFillEl.style.width = `${pct}%`;
     this.loadingCountEl.textContent = `${safeLoaded} / ${safeTotal} assets`;
@@ -514,15 +578,15 @@ export class StudioHud {
 
   public sync(
     snapshot: SceneSnapshot,
+    cameraState: CameraViewState,
     getAsset: (url: string) => LoadedVoxelAsset | undefined
   ): void {
-    this.syncToolbar(snapshot);
+    this.syncToolbar(snapshot, cameraState);
     this.syncRoster(snapshot);
-    this.syncInspector(snapshot, getAsset);
+    this.syncInspector(snapshot, cameraState, getAsset);
   }
 
   public dispose(): void {
-    this.resizeObserver.disconnect();
     window.removeEventListener('keydown', this.onWindowKeyDown);
     this.inspectorCanvas.dispose();
   }
@@ -533,16 +597,16 @@ export class StudioHud {
     btn.dataset.duckId = profile.id;
     btn.title = `${profile.name} — ${profile.roleLabel}`;
 
-    const dot = createEl('span', 'roster-dot');
-    dot.style.background = profile.accentHex;
+    const swatch = createEl('span', 'roster-swatch');
+    swatch.style.background = profile.accentHex;
 
     const nameEl = createEl('span', 'roster-name', profile.shortName);
     const badgeEl = createEl('span', 'roster-badge', 'idle');
     badgeEl.dataset.tone = 'idle';
 
-    btn.append(dot, nameEl, badgeEl);
-    btn.addEventListener('click', () => this.callbacks.onSelectDuck(profile.id));
-    this.rosterStripEl.append(btn);
+    btn.append(swatch, nameEl, badgeEl);
+    btn.addEventListener('click', () => this.callbacks.onSelectDuck(profile.id, true));
+    this.rosterDockEl.append(btn);
 
     const handle: RosterPillHandle = {
       btn,
@@ -556,7 +620,7 @@ export class StudioHud {
     return handle;
   }
 
-  private syncToolbar(snapshot: SceneSnapshot): void {
+  private syncToolbar(snapshot: SceneSnapshot, cameraState: CameraViewState): void {
     if (this.lastScenario !== snapshot.scenario) {
       this.lastScenario = snapshot.scenario;
       for (const [id, btn] of this.scenarioBtns) {
@@ -566,15 +630,23 @@ export class StudioHud {
       }
     }
 
+    if (this.lastZoomPct !== cameraState.zoomPercent) {
+      this.lastZoomPct = cameraState.zoomPercent;
+      this.zoomReadoutBtn.textContent = `${cameraState.zoomPercent}%`;
+    }
+
+    if (this.lastDefaultView !== cameraState.isDefaultView) {
+      this.lastDefaultView = cameraState.isDefaultView;
+      this.zoomFitBtn.classList.toggle('is-at-fit', cameraState.isDefaultView);
+    }
+
     if (this.lastPaused !== snapshot.paused) {
       this.lastPaused = snapshot.paused;
       this.pauseBtn.classList.toggle('is-paused', snapshot.paused);
       this.pauseBtn.setAttribute('aria-pressed', String(snapshot.paused));
-      this.pauseIconSlot.replaceChildren(
-        createIconSvg(snapshot.paused ? 'play' : 'pause')
-      );
+      this.pauseIconSlot.replaceChildren(createPixelIcon(snapshot.paused ? 'play' : 'pause'));
       this.pauseLabelEl.textContent = snapshot.paused ? 'Play' : 'Pause';
-      this.pausedPillEl.classList.toggle('is-visible', snapshot.paused);
+      this.pausedBannerEl.classList.toggle('is-visible', snapshot.paused);
     }
 
     if (this.lastSpeed !== snapshot.speed) {
@@ -621,6 +693,7 @@ export class StudioHud {
 
   private syncInspector(
     snapshot: SceneSnapshot,
+    cameraState: CameraViewState,
     getAsset: (url: string) => LoadedVoxelAsset | undefined
   ): void {
     this.currentSelectedId = snapshot.selectedDuckId;
@@ -639,20 +712,25 @@ export class StudioHud {
     const isOpen = selectedDuck !== undefined;
     if (this.lastDrawerOpen !== isOpen) {
       this.lastDrawerOpen = isOpen;
-      this.inspectorDrawerEl.classList.toggle('is-open', isOpen);
-      this.inspectorDrawerEl.setAttribute('aria-hidden', String(!isOpen));
+      this.inspectorCardEl.classList.toggle('is-open', isOpen);
+      this.inspectorCardEl.setAttribute('aria-hidden', String(!isOpen));
       this.drawerBackdropEl.classList.toggle('is-open', isOpen);
     }
 
-    if (!selectedDuck) {
-      return;
+    if (!selectedDuck) return;
+
+    const isFollowing = cameraState.followingDuckId === selectedDuck.id;
+    if (this.lastFollowing !== isFollowing) {
+      this.lastFollowing = isFollowing;
+      this.inspectorFollowBtn.classList.toggle('is-following', isFollowing);
+      this.inspectorFollowBtn.setAttribute('aria-pressed', String(isFollowing));
+      this.inspectorFollowLabelEl.textContent = isFollowing ? 'Following' : 'Follow';
     }
 
-    // 1. Static profile identity fields (only updated when selected colleague changes)
     const profile = selectedDuck.profile;
     if (this.lastInspectedProfileId !== profile.id) {
       this.lastInspectedProfileId = profile.id;
-      this.inspectorDrawerEl.style.setProperty('--duck-accent', profile.accentHex);
+      this.inspectorCardEl.style.setProperty('--duck-accent', profile.accentHex);
       this.inspectorNameEl.textContent = profile.name;
       this.inspectorRoleEl.textContent = profile.roleLabel;
       this.inspectorModelEl.textContent = profile.model;
@@ -664,7 +742,6 @@ export class StudioHud {
       this.inspectorPersonaEl.textContent = profile.personaSummary;
     }
 
-    // 2. Live action chip & status line
     const badge = getActivityBadge(selectedDuck);
     if (this.lastInspectorActionLabel !== badge.label) {
       this.lastInspectorActionLabel = badge.label;
@@ -681,7 +758,6 @@ export class StudioHud {
       this.inspectorStatusEl.textContent = statusText;
     }
 
-    // 3. Quick Commands active/auto state
     if (
       this.lastInspectorManual !== selectedDuck.manualOverride ||
       this.lastInspectorGoal !== selectedDuck.goal
@@ -689,9 +765,7 @@ export class StudioHud {
       this.lastInspectorManual = selectedDuck.manualOverride;
       this.lastInspectorGoal = selectedDuck.goal;
 
-      this.inspectorModeChipEl.textContent = selectedDuck.manualOverride
-        ? 'Manual'
-        : 'Autonomous';
+      this.inspectorModeChipEl.textContent = selectedDuck.manualOverride ? 'Manual' : 'Auto';
       this.inspectorModeChipEl.classList.toggle('is-manual', selectedDuck.manualOverride);
 
       for (const [cmd, btn] of this.commandBtns) {
@@ -707,10 +781,8 @@ export class StudioHud {
       }
     }
 
-    // 4. Live Activity Feed (last 5 events, diff-updated only on change)
     this.syncActivityLog(selectedDuck.activityLog);
 
-    // 5. Crisp 1.0x Duck Inspector Canvas render
     const asset = getAsset(profile.assetUrl);
     this.inspectorCanvas.render(asset, selectedDuck);
   }
@@ -721,9 +793,7 @@ export class StudioHud {
     for (let i = 0; i < count; i++) {
       sig += `${log[i] ?? ''}\n`;
     }
-    if (sig === this.lastActivitySignature) {
-      return;
-    }
+    if (sig === this.lastActivitySignature) return;
     this.lastActivitySignature = sig;
 
     this.activityEmptyEl.classList.toggle('is-hidden', count > 0);
@@ -741,45 +811,10 @@ export class StudioHud {
     }
   }
 
-  private resizeOfficeCanvas(): void {
-    const rect = this.stageViewportEl.getBoundingClientRect();
-    const style = getComputedStyle(this.stageViewportEl);
-    const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-    const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-    const availW = Math.max(150, Math.floor(rect.width - padX));
-    const availH = Math.max(90, Math.floor(rect.height - padY));
-
-    const rawScale = Math.min(availW / OFFICE_W, availH / OFFICE_H);
-    const intScale = Math.floor(rawScale);
-
-    let cssW: number;
-    let cssH: number;
-    if (intScale >= 2 && intScale / rawScale >= 0.72) {
-      cssW = OFFICE_W * intScale;
-      cssH = OFFICE_H * intScale;
-    } else {
-      // Exact 5:3 integer dimensions so 600:360 aspect ratio never drifts
-      const units = Math.max(30, Math.floor(Math.min(availW / 5, availH / 3)));
-      cssW = units * 5;
-      cssH = units * 3;
-    }
-
-    if (cssW !== this.lastCanvasCssW || cssH !== this.lastCanvasCssH) {
-      this.lastCanvasCssW = cssW;
-      this.lastCanvasCssH = cssH;
-      this.officeCanvas.style.width = `${cssW}px`;
-      this.officeCanvas.style.height = `${cssH}px`;
-      this.stageFrameEl.style.width = `${cssW}px`;
-      this.stageFrameEl.style.height = `${cssH}px`;
-    }
-  }
-
   private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape') return;
     const target = e.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
-      return;
-    }
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
     if (this.currentSelectedId !== null) {
       this.callbacks.onSelectDuck(null);
     }

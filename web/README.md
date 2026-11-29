@@ -21,10 +21,11 @@ npm run preview --prefix web
 ```
 
 ### Controls & Shortcuts
-- **Click any duck** (on the isometric canvas or bottom roster strip) to open the **Duck Inspector Drawer** with a live `1.0×` interactive close-up (drag to turn, double-click to reset), persona card, live activity feed, and **Quick Commands** (`Auto`, `Code`, `Swim`, `Coffee`, `Kanban`, `Nap`, `Chat`, `Wave`).
-- **Scenario presets:** `Sandbox` (autonomous routines), `Sprint`, `Rework!`, `Ship!` (celebration + pixel confetti), and `Pond Break`.
-- **Camera presets:** `Iso SE` (default), `Iso SW`, `Iso NW`, `Iso NE` (or keys `1`–`4`) with automatic cutaway walls and **no continuous 360° auto-orbit**.
-- **Playback:** `Pause / Play` (or `Space`), speed toggle (`1× → 2× → 0.5×`), and `Esc` to close the inspector.
+- **Zoom & Pan:** Scroll wheel / trackpad pinch zooms smoothly toward your cursor (up to `450%` at full native `1.0×` voxel resolution); click-and-drag pans freely across the full-bleed studio (`+` / `-` to zoom, `0` or `Fit` to reset view, 1-finger drag & 2-finger pinch on touch devices).
+- **Click any duck** (on the full-bleed canvas or bottom colleague dock) to open their **Colleague Card** with a live `1.0×` drag-to-spin portrait, **Follow** camera pin (`F` or double-click a duck), persona card, studio notes, and **Send To** quick commands (`Auto`, `Code`, `Swim`, `Coffee`, `Kanban`, `Nap`, `Chat`, `Wave`).
+- **Scenario presets:** `Sandbox` (autonomous routines), `Sprint`, `Rework!`, `Ship!` (celebration + pixel confetti), and `Pond`.
+- **Camera presets:** `SE` (default), `SW`, `NW`, `NE` (or keys `1`–`4`) with automatic cutaway walls and **no continuous 360° auto-orbit**.
+- **Playback:** `Pause / Play` (or `Space`), speed toggle (`1× → 2× → 0.5×`), and `Esc` to close the colleague card.
 
 ## Art Style & Technical Spec
 
@@ -33,8 +34,8 @@ Follows the pixel-stacking workflow from [fofr.ai/monstera-pixel-to-3d](https://
 - **Direct 3D indexed voxel synthesis:** `Uint8Array` (`Z × Y × X`), `0` = transparent, `1..N` = palette index.
 - **Canonical character scale:** `96 × 96 × 120` voxel volume, standing height ~`98` voxels, body width ~`40` voxels. All 14 furniture and architecture packs share the exact same voxel density (`48 × 48` floor tiles, `z = 12` walking deck, `z = 8` pond waterline).
 - **Bridged hue-shifted palette:** Every asset shares the deep indigo-plum outline ink (`#151220`), sunlit key light `(-0.26, 0.56, 0.787)`, and outline-free FX palette ranges (`>= fxStart`).
-- **Mixel-free `1x` inverse-mapping projection:** Raw voxel slices have no baked outlines. Outlines (`1px` exterior silhouette) and internal depth creases are applied in a `2D` post-pass on a `600 × 360` `1x` integer buffer, scaled via `image-rendering: pixelated`.
-- **2-tier baked composition:** Static room geometry and 8 ambient water/foliage phases bake once per camera angle (`~30–50 ms`); dynamic CRTs, GPU rack, Kanban board, coffee bar, and animated ducks stamp from an LRU depth-sprite cache at `~2.7 ms/frame`.
+- **Mixel-free `1.0×` inverse-mapping projection:** Raw voxel slices have no baked outlines. Outlines (`1px` exterior silhouette) and internal depth creases (`> 8.5`) are applied in a `2D` post-pass on a native `1080 × 660` transparent buffer, composited full-bleed onto a sunlit architectural drafting mat with `image-rendering: pixelated`.
+- **2-tier baked composition:** Static room geometry and 8 ambient water/foliage phases bake once per camera angle; dynamic CRTs, GPU rack, Kanban board, coffee bar, and animated ducks stamp from an LRU depth-sprite cache with visible-rect post-pass culling so zooming in stays locked at 60 FPS.
 
 ## Directory Layout
 
@@ -52,18 +53,19 @@ web/
 │   │   ├── roster.ts           # 6 colleagues synced with config/agents.json (extensible)
 │   │   └── floorplan.ts        # Declarative 16×12 room layout, slots, spots & nav grid
 │   ├── engine/
+│   │   ├── cameraViewport.ts   # Smooth cursor-zoom, drag/pinch pan, bounds & duck-follow
 │   │   ├── voxelLoader.ts      # Parallel fetch + native DecompressionStream('deflate-raw')
-│   │   ├── voxelProjector.ts   # LRU DepthSpriteCache + 1.0× inspector projector
-│   │   ├── pixelFx.ts          # Crisp 1x bubbles, 3×5 bitmap pills, pixel confetti
-│   │   └── sceneCompositor.ts  # 2-tier room baker, cutaway walls, post-pass, hitTest
+│   │   ├── voxelProjector.ts   # LRU DepthSpriteCache + 1.0× portrait projector
+│   │   ├── pixelFx.ts          # Crisp pixel bubbles, 3×5 bitmap pills, pixel confetti
+│   │   └── sceneCompositor.ts  # Native 1.0× 2-tier baker, cutaway walls, full-bleed blit
 │   ├── sim/
 │   │   ├── pathfinder.ts       # Corner-safe 8-way A* with strict Cedar Duck Dock bridge
 │   │   └── sandboxSim.ts       # Autonomous personality behaviors, commands & 5 scenarios
 │   ├── ui/
-│   │   ├── hud.ts              # Top studio bar, aspect-locked stage, roster, inspector drawer
-│   │   └── inspectorCanvas.ts  # Live 1.0× drag-to-turn duck preview canvas
+│   │   ├── hud.ts              # Floating tactile plaques, colleague dock & colleague card
+│   │   └── inspectorCanvas.ts  # Live 1.0× drag-to-spin duck portrait canvas
 │   └── styles/
-│       └── studio.css          # Dark studio theme, responsive desktop & mobile bottom sheet
+│       └── studio.css          # Cozy parchment & #151220 ink theme, responsive mobile sheet
 └── assets/
     ├── gallery.html            # Single-page preview switcher for all 21 standalone viewers
     ├── shared/                 # Shared voxel engine, palette, base duck rig & CDP verifier

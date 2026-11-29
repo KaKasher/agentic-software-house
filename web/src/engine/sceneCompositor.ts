@@ -19,6 +19,7 @@ import type {
   StaticPlacement,
   VoxelBox,
 } from '../types/studio';
+import { CameraViewport, type WorldRect } from './cameraViewport';
 import { PixelConfetti, drawDuckOverlay1x } from './pixelFx';
 import type { VoxelAssetStore } from './voxelLoader';
 import { DepthSpriteCache, type DepthSprite } from './voxelProjector';
@@ -30,10 +31,11 @@ export const CAMERA_YAWS: Record<CameraPreset, number> = {
   ne: 315,
 };
 
-export const STUDIO_CANVAS_W = 600;
-export const STUDIO_CANVAS_H = 360;
+/** Native 1.0x voxel world buffer dimensions covering the full 16x12 studio loft */
+export const STUDIO_CANVAS_W = 1080;
+export const STUDIO_CANVAS_H = 660;
 
-const SCALE = 0.5;
+const SCALE = 1.0;
 const PITCH_DEG = 26.565;
 const PITCH_RAD = (PITCH_DEG * Math.PI) / 180;
 const Y_SCALE = Math.sin(PITCH_RAD);
@@ -44,17 +46,17 @@ const DEPTH_PER_DY = Z_SCALE * INV_Y_SCALE;
 
 const ROOM_CX = STUDIO_COLS * TILE_VOX * 0.5;
 const ROOM_CY = STUDIO_ROWS * TILE_VOX * 0.5;
-const PX_C = Math.floor(STUDIO_CANVAS_W * 0.5);
-const PY_C = Math.floor(STUDIO_CANVAS_H * 0.57);
+const PX_C = 540;
+const PY_C = 400;
 
 const PIXEL_COUNT = STUDIO_CANVAS_W * STUDIO_CANVAS_H;
 const NEG_INF_DEPTH = -1e9;
-const CREASE_THRESH = 8.5 * SCALE; // 4.25
+const CREASE_THRESH = 8.5 * SCALE; // Canonical 1.0x fofr.ai depth crease threshold
+const FG_OUTLINE_THRESH = 3.0 * SCALE;
 const ENV_PHASE_COUNT = 8;
+const MAX_BAKED_PRESETS = 2;
+const OVERLAY_PX_SCALE = 2;
 
-const BG_R = 24;
-const BG_G = 21;
-const BG_B = 34;
 const OUTLINE_R = 21;
 const OUTLINE_G = 18;
 const OUTLINE_B = 32;
@@ -102,26 +104,31 @@ function findSpriteTopSolidRow(sprite: DepthSprite): number {
 }
 
 /**
- * High-performance 60 FPS pure HTML5 Canvas 2D isometric voxel-stacking
- * compositor matching `render_layout_sketch.mjs` pixel-for-pixel.
+ * Full-bleed native 1.0x HTML5 Canvas 2D isometric voxel-stacking compositor.
  *
- * Uses 2-tier baking per camera preset (static room + 8 ambient water/foliage
- * phases) and cached depth-sprites for dynamic props and animated ducks.
+ * Renders the 16x12 studio loft at full 1.0x voxel resolution (1080x660 offscreen
+ * buffer with transparent background) using 2-tier camera baking, cached depth
+ * sprites, and visible-rect fofr.ai crease + #151220 1px silhouette post-pass,
+ * then composites crisply onto a full-viewport canvas via CameraViewport pan & zoom.
  */
 export class SceneCompositor {
-  private readonly canvas: HTMLCanvasElement;
-  private readonly ctx: CanvasRenderingContext2D;
+  private readonly displayCanvas: HTMLCanvasElement;
+  private readonly displayCtx: CanvasRenderingContext2D;
+  private readonly offscreenCanvas: HTMLCanvasElement;
+  private readonly offscreenCtx: CanvasRenderingContext2D;
   private readonly store: VoxelAssetStore;
+  private readonly camera: CameraViewport;
   private readonly spriteCache = new DepthSpriteCache(3200);
-  private readonly confetti = new PixelConfetti(STUDIO_CANVAS_W, STUDIO_CANVAS_H, 50);
+  private readonly confetti = new PixelConfetti(STUDIO_CANVAS_W, STUDIO_CANVAS_H, 60);
 
   private readonly staticPlacements: StaticPlacement[];
   private readonly animatedEnvPlacements: AnimatedEnvPlacement[];
 
   private preset: CameraPreset = 'se';
   private readonly bakedPresets: Partial<Record<CameraPreset, BakedPreset>> = {};
+  private readonly bakeOrder: CameraPreset[] = [];
 
-  // Active working buffers for the current frame (reused every frame, zero GC)
+  // Working buffers for the active frame (reused every frame, zero GC)
   private readonly depBuf = new Float32Array(PIXEL_COUNT);
   private readonly palBuf = new Uint8Array(PIXEL_COUNT);
   private readonly assetIdxBuf = new Int16Array(PIXEL_COUNT);
@@ -129,7 +136,7 @@ export class SceneCompositor {
   private readonly fxFlagBuf = new Uint8Array(PIXEL_COUNT);
   private readonly imgData: ImageData;
 
-  // Flat palette & crease lookup registry indexed by assetIdx
+  // Flat palette & crease lookup tables indexed by assetIdx
   private readonly assetUrlToIdx = new Map<string, number>();
   private readonly palR: Uint8Array[] = [];
   private readonly palG: Uint8Array[] = [];
@@ -141,34 +148,35 @@ export class SceneCompositor {
   private readonly duckOverlays: DuckOverlayRecord[] = [];
   private lastTimeSec: number | null = null;
 
-  constructor(canvas: HTMLCanvasElement, store: VoxelAssetStore) {
-    this.canvas = canvas;
-    if (this.canvas.width !== STUDIO_CANVAS_W) {
-      this.canvas.width = STUDIO_CANVAS_W;
+  constructor(displayCanvas: HTMLCanvasElement, store: VoxelAssetStore, camera?: CameraViewport) {
+    this.displayCanvas = displayCanvas;
+    const displayCtx = this.displayCanvas.getContext('2d', { alpha: false });
+    if (!displayCtx) {
+      throw new Error('SceneCompositor: failed to acquire display 2D context');
     }
-    if (this.canvas.height !== STUDIO_CANVAS_H) {
-      this.canvas.height = STUDIO_CANVAS_H;
-    }
+    displayCtx.imageSmoothingEnabled = false;
+    this.displayCtx = displayCtx;
 
-    const ctx = this.canvas.getContext('2d', { alpha: false });
-    if (!ctx) {
-      throw new Error('SceneCompositor: failed to acquire 2D canvas rendering context');
+    this.offscreenCanvas = document.createElement('canvas');
+    this.offscreenCanvas.width = STUDIO_CANVAS_W;
+    this.offscreenCanvas.height = STUDIO_CANVAS_H;
+    const offCtx = this.offscreenCanvas.getContext('2d', { alpha: true });
+    if (!offCtx) {
+      throw new Error('SceneCompositor: failed to acquire offscreen 2D context');
     }
-    ctx.imageSmoothingEnabled = false;
-    this.ctx = ctx;
+    offCtx.imageSmoothingEnabled = false;
+    this.offscreenCtx = offCtx;
+
+    this.imgData = offCtx.createImageData(STUDIO_CANVAS_W, STUDIO_CANVAS_H);
     this.store = store;
-
-    this.imgData = ctx.createImageData(STUDIO_CANVAS_W, STUDIO_CANVAS_H);
-    const bytes = this.imgData.data;
-    for (let i = 0, p = 0; i < PIXEL_COUNT; i++, p += 4) {
-      bytes[p] = BG_R;
-      bytes[p + 1] = BG_G;
-      bytes[p + 2] = BG_B;
-      bytes[p + 3] = 255;
-    }
+    this.camera = camera ?? new CameraViewport(STUDIO_CANVAS_W, STUDIO_CANVAS_H, 540, 352);
 
     this.staticPlacements = buildStaticStudioPlacements();
     this.animatedEnvPlacements = buildAnimatedEnvPlacements();
+  }
+
+  getCameraViewport(): CameraViewport {
+    return this.camera;
   }
 
   getCameraPreset(): CameraPreset {
@@ -179,18 +187,29 @@ export class SceneCompositor {
     this.preset = preset;
   }
 
-  /** Clears all baked presets and cached sprites (e.g. if assets are reloaded). */
+  resizeDisplay(viewportW: number, viewportH: number, dpr = window.devicePixelRatio || 1): void {
+    this.camera.resize(viewportW, viewportH, dpr);
+    const backingW = Math.round(this.camera.viewportW * this.camera.dpr);
+    const backingH = Math.round(this.camera.viewportH * this.camera.dpr);
+    if (this.displayCanvas.width !== backingW || this.displayCanvas.height !== backingH) {
+      this.displayCanvas.width = backingW;
+      this.displayCanvas.height = backingH;
+      this.displayCtx.imageSmoothingEnabled = false;
+    }
+  }
+
   invalidateBake(): void {
     delete this.bakedPresets.se;
     delete this.bakedPresets.sw;
     delete this.bakedPresets.nw;
     delete this.bakedPresets.ne;
+    this.bakeOrder.length = 0;
     this.spriteCache.clear();
   }
 
   /**
-   * Projects world voxel coordinates (wx, wy, wz) onto the 1x 600x360 studio
-   * buffer using the currently selected camera preset.
+   * Projects world voxel coordinates (wx, wy, wz) onto the native 1.0x
+   * 1080x660 studio buffer using the active camera preset.
    */
   worldToScreen1x(wx: number, wy: number, wz: number): { sx: number; sy: number } {
     const yawRad = (CAMERA_YAWS[this.preset] * Math.PI) / 180;
@@ -207,17 +226,27 @@ export class SceneCompositor {
   }
 
   /**
-   * Maps browser client coordinates onto the 600x360 buffer and tests `groupBuf`
-   * (with a 3px fallback radius for comfortable duck clicking).
+   * Projects world voxel coordinates straight to browser client coordinates
+   * through the active CameraViewport transform.
+   */
+  worldToClient(wx: number, wy: number, wz: number): { clientX: number; clientY: number } {
+    const { sx, sy } = this.worldToScreen1x(wx, wy, wz);
+    return this.camera.worldBufToClient(sx, sy, this.displayCanvas.getBoundingClientRect());
+  }
+
+  /**
+   * Maps browser client coordinates through CameraViewport into the 1080x660
+   * group buffer and tests for a duck (with a 6px fallback radius at 1.0x).
    */
   hitTest(canvasClientX: number, canvasClientY: number): HitResult {
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this.displayCanvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
       return { kind: 'none', id: null };
     }
 
-    const px = Math.floor(((canvasClientX - rect.left) / rect.width) * STUDIO_CANVAS_W);
-    const py = Math.floor(((canvasClientY - rect.top) / rect.height) * STUDIO_CANVAS_H);
+    const { bx, by } = this.camera.clientToWorldBuf(canvasClientX, canvasClientY, rect);
+    const px = Math.floor(bx);
+    const py = Math.floor(by);
     if (px < 0 || px >= STUDIO_CANVAS_W || py < 0 || py >= STUDIO_CANVAS_H) {
       return { kind: 'none', id: null };
     }
@@ -228,8 +257,7 @@ export class SceneCompositor {
       return { kind: 'duck', id: directDuckId };
     }
 
-    // 3px radius fallback for forgiving click/hover on tiny 1x duck silhouettes
-    const RADIUS = 3;
+    const RADIUS = 6;
     let bestDuckId: string | null = null;
     let bestDistSq = RADIUS * RADIUS + 1;
     let bestDepth = NEG_INF_DEPTH;
@@ -267,16 +295,19 @@ export class SceneCompositor {
   }
 
   /**
-   * 2-tier camera preset bake (cached once per SE/SW/NW/NE quadrant):
-   * 1. Projects all visible static room geometry (with automatic cutaway walls)
-   *    into a base snapshot.
-   * 2. Clones base buffers for phases 0..7 and composites animated pond water,
-   *    cedar dock, lotus/cattails, and swaying Monstera plants.
+   * 2-tier native 1.0x camera preset bake with LRU preset cap (max 2 angles in RAM).
    */
   bakeCameraPreset(preset: CameraPreset): void {
-    if (this.bakedPresets[preset]) return;
+    if (this.bakedPresets[preset]) {
+      // Refresh LRU recency
+      const existingPos = this.bakeOrder.indexOf(preset);
+      if (existingPos >= 0) {
+        this.bakeOrder.splice(existingPos, 1);
+      }
+      this.bakeOrder.push(preset);
+      return;
+    }
 
-    // Verify all required static & animated environment assets are loaded
     for (let i = 0; i < this.staticPlacements.length; i++) {
       if (!this.store.has(this.staticPlacements[i].assetUrl)) return;
     }
@@ -284,14 +315,19 @@ export class SceneCompositor {
       if (!this.store.has(this.animatedEnvPlacements[i].assetUrl)) return;
     }
 
+    // Evict oldest preset before allocating a new 8-phase native 1.0x bake
+    while (this.bakeOrder.length >= MAX_BAKED_PRESETS) {
+      const oldest = this.bakeOrder.shift();
+      if (oldest) {
+        delete this.bakedPresets[oldest];
+      }
+    }
+
     const cameraYaw = CAMERA_YAWS[preset];
     const yawRad = (cameraYaw * Math.PI) / 180;
     const cosC = Math.cos(yawRad);
     const sinC = Math.sin(yawRad);
 
-    // Classic cutaway isometric walls: hide walls that sit in the camera foreground.
-    // North wall (wy = -4, rotDeg = 0) is background iff cosC > 0 (SE & NE).
-    // West wall  (wx = -4, rotDeg = 90) is background iff sinC > 0 (SE & SW).
     const showNorthWall = cosC > 0;
     const showWestWall = sinC > 0;
     const showCornerWall = showNorthWall && showWestWall;
@@ -306,7 +342,6 @@ export class SceneCompositor {
     baseBuffers.depBuf.fill(NEG_INF_DEPTH);
     baseBuffers.assetIdxBuf.fill(-1);
 
-    // Tier 1: Project static room, cutaway walls, desks, chairs & nap bench directly
     for (let i = 0; i < this.staticPlacements.length; i++) {
       const item = this.staticPlacements[i];
       if (item.groupId === 3) {
@@ -342,7 +377,6 @@ export class SceneCompositor {
       );
     }
 
-    // Tier 2: Build 8 ambient animation phases onto cloned static buffers
     const phases: PhaseBuffers[] = new Array<PhaseBuffers>(ENV_PHASE_COUNT);
     for (let phase = 0; phase < ENV_PHASE_COUNT; phase++) {
       const buf: PhaseBuffers = {
@@ -363,7 +397,6 @@ export class SceneCompositor {
         const aIdx = this.registerAsset(asset);
 
         if (item.groupId === 2) {
-          // Project tiled pond water directly at exact float coordinates for zero tile seams
           this.projectDirectIntoBuffers(
             buf,
             asset,
@@ -379,7 +412,6 @@ export class SceneCompositor {
             sinC
           );
         } else {
-          // Stamp discrete animated env props (dock, cattails, lotus, Monstera) via DepthSpriteCache
           const sprite = this.spriteCache.getSprite(
             asset,
             item.action,
@@ -406,13 +438,13 @@ export class SceneCompositor {
     }
 
     this.bakedPresets[preset] = { phases };
+    this.bakeOrder.push(preset);
   }
 
   /**
-   * Renders one complete 600x360 frame: copies the active ambient phase,
-   * stamps dynamic CRTs, GPU rack, Kanban board, coffee bar, and all ducks,
-   * executes the fofr.ai depth-crease + 1px silhouette outline post-pass,
-   * composites 1x pixel-art bubbles/pills/confetti, and blits to the canvas.
+   * Renders the native 1.0x studio scene into the offscreen buffer (restricted
+   * to the visible viewport rectangle for blazing zoom speed) and composites it
+   * onto the full-bleed warm drafting-mat display canvas.
    */
   render(snapshot: SceneSnapshot): void {
     const preset = this.preset;
@@ -420,20 +452,14 @@ export class SceneCompositor {
       this.bakeCameraPreset(preset);
     }
 
-    const baked = this.bakedPresets[preset];
-    if (!baked) {
-      const bytes = this.imgData.data;
-      for (let i = 0, p = 0; i < PIXEL_COUNT; i++, p += 4) {
-        bytes[p] = BG_R;
-        bytes[p + 1] = BG_G;
-        bytes[p + 2] = BG_B;
-        bytes[p + 3] = 255;
-      }
-      this.ctx.putImageData(this.imgData, 0, 0);
-      return;
-    }
+    // 1. Paint full-bleed sunlit architectural drafting mat backdrop
+    this.paintStudioBackdrop();
 
-    const phaseIdx = ((Math.floor(snapshot.timeSec * 5) % ENV_PHASE_COUNT) + ENV_PHASE_COUNT) % ENV_PHASE_COUNT;
+    const baked = this.bakedPresets[preset];
+    if (!baked) return;
+
+    const phaseIdx =
+      ((Math.floor(snapshot.timeSec * 5) % ENV_PHASE_COUNT) + ENV_PHASE_COUNT) % ENV_PHASE_COUNT;
     const phaseBuf = baked.phases[phaseIdx];
 
     this.depBuf.set(phaseBuf.depBuf);
@@ -455,7 +481,7 @@ export class SceneCompositor {
     const cosC = Math.cos(yawRad);
     const sinC = Math.sin(yawRad);
 
-    // 1. Dynamic CRTs (6 workstations)
+    // 2. Dynamic CRTs (6 workstations)
     const crtAsset = this.store.get(ASSET_URLS.crt);
     if (crtAsset) {
       const crtAssetIdx = this.registerAsset(crtAsset);
@@ -488,14 +514,15 @@ export class SceneCompositor {
       }
     }
 
-    // 2. Dynamic GPU Rack
+    // 3. Dynamic GPU Rack
     const gpuAsset = this.store.get(ASSET_URLS.gpuRack);
     if (gpuAsset) {
       const gpuIdx = this.registerAsset(gpuAsset);
       const state = snapshot.props.gpuRack;
       const frames = gpuAsset.actions[state] ?? gpuAsset.actions['idle'];
       if (frames && frames.length > 0) {
-        const frame = ((Math.floor(snapshot.timeSec * 6) % frames.length) + frames.length) % frames.length;
+        const frame =
+          ((Math.floor(snapshot.timeSec * 6) % frames.length) + frames.length) % frames.length;
         const anchor = DYNAMIC_PROP_ANCHORS.gpuRack;
         const sprite = this.spriteCache.getSprite(
           gpuAsset,
@@ -519,7 +546,7 @@ export class SceneCompositor {
       }
     }
 
-    // 3. Dynamic Kanban Whiteboard
+    // 4. Dynamic Kanban Whiteboard
     const kanbanAsset = this.store.get(ASSET_URLS.kanban);
     if (kanbanAsset) {
       const kanbanIdx = this.registerAsset(kanbanAsset);
@@ -546,14 +573,15 @@ export class SceneCompositor {
       );
     }
 
-    // 4. Dynamic Espresso Coffee Bar
+    // 5. Dynamic Espresso Coffee Bar
     const coffeeAsset = this.store.get(ASSET_URLS.coffee);
     if (coffeeAsset) {
       const coffeeIdx = this.registerAsset(coffeeAsset);
       const state = snapshot.props.coffee;
       const frames = coffeeAsset.actions[state] ?? coffeeAsset.actions['idle'];
       if (frames && frames.length > 0) {
-        const frame = ((Math.floor(snapshot.timeSec * 7) % frames.length) + frames.length) % frames.length;
+        const frame =
+          ((Math.floor(snapshot.timeSec * 7) % frames.length) + frames.length) % frames.length;
         const anchor = DYNAMIC_PROP_ANCHORS.coffee;
         const sprite = this.spriteCache.getSprite(
           coffeeAsset,
@@ -577,7 +605,7 @@ export class SceneCompositor {
       }
     }
 
-    // 5. All Ducks
+    // 6. All Ducks
     this.duckGroupToId.clear();
     this.duckOverlays.length = 0;
 
@@ -631,10 +659,11 @@ export class SceneCompositor {
       });
     }
 
-    // 6. Exact fofr.ai post-pass (depth crease > 4.25 + 1px #151220 silhouette outline)
-    this.runPostPass();
+    // 7. Visible-rect fofr.ai post-pass (depth crease > 8.5 + 1px #151220 outline, transparent BG)
+    const vis = this.camera.getVisibleWorldRect(10);
+    this.runPostPass(vis);
 
-    // 7. Crisp 1x pixel-art overlays (bubbles, name pills, selection triangle)
+    // 8. Crisp 2x pixel-art overlays (bubbles, name pills, gold selection triangle)
     this.duckOverlays.sort((a, b) =>
       a.priority !== b.priority ? a.priority - b.priority : a.depth - b.depth
     );
@@ -650,11 +679,12 @@ export class SceneCompositor {
         ov.duck,
         ov.duck.id === snapshot.selectedDuckId,
         ov.duck.id === snapshot.hoveredDuckId,
-        snapshot.timeSec
+        snapshot.timeSec,
+        OVERLAY_PX_SCALE
       );
     }
 
-    // 8. Celebration pixel confetti
+    // 9. Celebration pixel confetti
     let dtSec = 0;
     if (this.lastTimeSec !== null && !snapshot.paused) {
       const delta = snapshot.timeSec - this.lastTimeSec;
@@ -667,10 +697,88 @@ export class SceneCompositor {
       STUDIO_CANVAS_H,
       snapshot.props.confettiActive,
       dtSec,
-      snapshot.timeSec
+      snapshot.timeSec,
+      OVERLAY_PX_SCALE
     );
 
-    this.ctx.putImageData(this.imgData, 0, 0);
+    // 10. Upload only visible slice to offscreen canvas & blit crisply onto full-bleed viewport
+    const sw = vis.x1 - vis.x0;
+    const sh = vis.y1 - vis.y0;
+    if (sw > 0 && sh > 0) {
+      this.offscreenCtx.putImageData(this.imgData, 0, 0, vis.x0, vis.y0, sw, sh);
+
+      const scale = this.camera.zoom * this.camera.dpr;
+      const halfW = this.displayCanvas.width * 0.5;
+      const halfH = this.displayCanvas.height * 0.5;
+      const dx = Math.round(halfW + (vis.x0 - this.camera.centerX) * scale);
+      const dy = Math.round(halfH + (vis.y0 - this.camera.centerY) * scale);
+      const dw = Math.round(sw * scale);
+      const dh = Math.round(sh * scale);
+
+      this.displayCtx.imageSmoothingEnabled = false;
+      this.displayCtx.drawImage(this.offscreenCanvas, vis.x0, vis.y0, sw, sh, dx, dy, dw, dh);
+    }
+  }
+
+  /**
+   * Paints the warm sunlit architectural drafting-mat backdrop, subtle world-anchored
+   * blueprint dots (so panning feels grounded), and a soft cast shadow beneath the loft.
+   */
+  private paintStudioBackdrop(): void {
+    const ctx = this.displayCtx;
+    const W = this.displayCanvas.width;
+    const H = this.displayCanvas.height;
+    const dpr = this.camera.dpr;
+    const scale = this.camera.zoom * dpr;
+    const halfW = W * 0.5;
+    const halfH = H * 0.5;
+
+    // Warm sunlit drafting paper gradient anchored gently behind the studio loft
+    const glowCx = halfW + (this.camera.homeCenterX - this.camera.centerX) * scale;
+    const glowCy = halfH + (this.camera.homeCenterY - this.camera.centerY) * scale;
+    const glowR = Math.max(W, H) * 0.78;
+    const grad = ctx.createRadialGradient(glowCx, glowCy, glowR * 0.08, glowCx, glowCy, glowR);
+    grad.addColorStop(0, '#eee7d6');
+    grad.addColorStop(0.55, '#e2dac6');
+    grad.addColorStop(1, '#d3c8b0');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle world-anchored drafting dot pattern (48-vox spacing)
+    const gridWorldStep = 48;
+    const screenStep = gridWorldStep * scale;
+    if (screenStep >= 14) {
+      const originX = halfW + (PX_C - this.camera.centerX) * scale;
+      const originY = halfH + (PY_C - this.camera.centerY) * scale;
+      const startX = ((originX % screenStep) + screenStep) % screenStep;
+      const startY = ((originY % screenStep) + screenStep) % screenStep;
+      const dotSize = Math.max(1, Math.round(1.5 * dpr));
+      ctx.fillStyle = 'rgba(132, 118, 94, 0.24)';
+      for (let y = startY; y < H; y += screenStep) {
+        const ry = Math.round(y);
+        for (let x = startX; x < W; x += screenStep) {
+          ctx.fillRect(Math.round(x), ry, dotSize, dotSize);
+        }
+      }
+    }
+
+    // Soft grounded tabletop diorama shadow directly beneath the 16x12 floor slab
+    const c0 = this.worldToScreen1x(0, 0, 0);
+    const c1 = this.worldToScreen1x(STUDIO_COLS * TILE_VOX, 0, 0);
+    const c2 = this.worldToScreen1x(STUDIO_COLS * TILE_VOX, STUDIO_ROWS * TILE_VOX, 0);
+    const c3 = this.worldToScreen1x(0, STUDIO_ROWS * TILE_VOX, 0);
+    const shadowShiftY = 14 * scale;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(halfW + (c0.sx - this.camera.centerX) * scale, halfH + (c0.sy - this.camera.centerY) * scale + shadowShiftY);
+    ctx.lineTo(halfW + (c1.sx - this.camera.centerX) * scale, halfH + (c1.sy - this.camera.centerY) * scale + shadowShiftY);
+    ctx.lineTo(halfW + (c2.sx - this.camera.centerX) * scale, halfH + (c2.sy - this.camera.centerY) * scale + shadowShiftY);
+    ctx.lineTo(halfW + (c3.sx - this.camera.centerX) * scale, halfH + (c3.sy - this.camera.centerY) * scale + shadowShiftY);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(38, 30, 52, 0.13)';
+    ctx.fill();
+    ctx.restore();
   }
 
   private registerAsset(asset: LoadedVoxelAsset): number {
@@ -697,10 +805,6 @@ export class SceneCompositor {
     return idx;
   }
 
-  /**
-   * Direct floating-point voxel projection matching `render_layout_sketch.mjs`
-   * lines 267-363 pixel-for-pixel (used for static room & tiled pond water).
-   */
   private projectDirectIntoBuffers(
     target: PhaseBuffers,
     asset: LoadedVoxelAsset,
@@ -819,11 +923,6 @@ export class SceneCompositor {
     }
   }
 
-  /**
-   * Stamps a pre-projected DepthSprite into the depth/palette/group buffers
-   * with subpixel-corrected depth bias so contacts (CRTs on desks, duck feet
-   * on floors/water) depth-sort with exact continuous precision.
-   */
   private stampSpriteIntoBuffers(
     target: PhaseBuffers,
     sprite: DepthSprite,
@@ -848,7 +947,6 @@ export class SceneCompositor {
     const dstX0 = roundX - sprite.anchorX;
     const dstY0 = roundY - sprite.anchorY;
 
-    // Compensate for integer Y snap so stamped depth matches exact float projection
     const effectiveBaseDepth = baseDepth + (roundY - baseScreenY) * DEPTH_PER_DY;
 
     const { w: sw, h: sh, relDep, pal: sPalBuf, fx: sFxBuf } = sprite;
@@ -883,14 +981,17 @@ export class SceneCompositor {
   }
 
   /**
-   * Executes the exact fofr.ai post-pass from `render_layout_sketch.mjs`:
-   * - Internal depth crease shading (`maxSameGroupN - myDepth > 4.25`)
-   * - Crisp 1px `#151220` exterior & foreground-object silhouette outline
-   *   (`nGroup >= 10 && nDepth > myDepth + 1.5`)
+   * Executes the canonical 1.0x fofr.ai post-pass strictly inside the visible
+   * rectangle `vis`, writing transparent alpha=0 for empty backdrop pixels.
    */
-  private runPostPass(): void {
+  private runPostPass(vis: WorldRect): void {
     const W = STUDIO_CANVAS_W;
     const H = STUDIO_CANVAS_H;
+    const x0 = vis.x0;
+    const x1 = vis.x1;
+    const y0 = vis.y0;
+    const y1 = vis.y1;
+
     const depBuf = this.depBuf;
     const palBuf = this.palBuf;
     const assetIdxBuf = this.assetIdxBuf;
@@ -902,12 +1003,12 @@ export class SceneCompositor {
     const palB = this.palB;
     const creaseMaps = this.creaseMaps;
 
-    for (let sy = 0; sy < H; sy++) {
+    for (let sy = y0; sy < y1; sy++) {
       const rowOff = sy * W;
       const hasUp = sy > 0;
       const hasDown = sy + 1 < H;
 
-      for (let sx = 0; sx < W; sx++) {
+      for (let sx = x0; sx < x1; sx++) {
         const idx = rowOff + sx;
         const aIdx = assetIdxBuf[idx];
         const isSolid = aIdx >= 0 && fxFlagBuf[idx] === 0;
@@ -944,10 +1045,9 @@ export class SceneCompositor {
           }
         } else {
           const myGroup = groupBuf[idx];
-          const fgThresh = myDepth + 1.5;
+          const fgThresh = myDepth + FG_OUTLINE_THRESH;
           let maxSameGroupN = myDepth;
 
-          // Left neighbor
           if (sx > 0) {
             const n = idx - 1;
             if (assetIdxBuf[n] >= 0 && fxFlagBuf[n] === 0) {
@@ -961,7 +1061,6 @@ export class SceneCompositor {
             }
           }
 
-          // Right neighbor
           if (!outlineHit && sx + 1 < W) {
             const n = idx + 1;
             if (assetIdxBuf[n] >= 0 && fxFlagBuf[n] === 0) {
@@ -975,7 +1074,6 @@ export class SceneCompositor {
             }
           }
 
-          // Up neighbor
           if (!outlineHit && hasUp) {
             const n = idx - W;
             if (assetIdxBuf[n] >= 0 && fxFlagBuf[n] === 0) {
@@ -989,7 +1087,6 @@ export class SceneCompositor {
             }
           }
 
-          // Down neighbor
           if (!outlineHit && hasDown) {
             const n = idx + W;
             if (assetIdxBuf[n] >= 0 && fxFlagBuf[n] === 0) {
@@ -1021,10 +1118,10 @@ export class SceneCompositor {
           rgba[p + 2] = palB[aIdx][finalPal];
           rgba[p + 3] = 255;
         } else {
-          rgba[p] = BG_R;
-          rgba[p + 1] = BG_G;
-          rgba[p + 2] = BG_B;
-          rgba[p + 3] = 255;
+          rgba[p] = 0;
+          rgba[p + 1] = 0;
+          rgba[p + 2] = 0;
+          rgba[p + 3] = 0;
         }
       }
     }
