@@ -69,7 +69,8 @@ FAKE_NODE = dedent('''\
         session_path.write_text('{}\\n', encoding='utf-8')
         session_file = str(session_path)
     emit(type='result', success=True, turns=2, session_file=session_file,
-         loop_redirects=0, handoff=None)
+         loop_redirects=0, handoff=None,
+         usage={'prompt_tokens': 120, 'completion_tokens': 30, 'total_tokens': 150})
 ''')
 
 
@@ -211,9 +212,42 @@ class PiCheckoutTests(unittest.TestCase):
             self.assertEqual(call['system_prompt'], 'Be concise.')
             self.assertNotIn('session_dir', call)
             self.assertNotIn('session_file', call)
+            self.assertNotIn('agent_id', call)
+            self.assertNotIn('office_url', call)
+            self.assertNotIn('teammates', call)
             self.assertEqual(attempt.status, 'completed')
             self.assertEqual(attempt.turns, 2)
+            self.assertIsNone(attempt.agent_id)
+            self.assertEqual(attempt.usage, {'prompt_tokens': 120, 'completion_tokens': 30, 'total_tokens': 150})
             self.assertEqual(runner.sessions, {})
+
+    def test_pi_runner_forwards_office_options_and_records_usage(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake_node = root / 'node'
+            fake_node.write_text(f'#!{sys.executable}\n{FAKE_NODE}', encoding='utf-8')
+            fake_node.chmod(0o755)
+            requests = root / 'requests.ndjson'
+            worktree = root / 'worker-1'
+            worktree.mkdir()
+            config = PiConfig('http://127.0.0.1:18765/v1', 'test-model', 8192, 512, 5.0)
+            runner = PiRunner(config, root / 'out', resume=False)
+            with patch.dict(os.environ, {
+                'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                'PI_TEST_REQUESTS': str(requests),
+                'PI_TEST_MODE': 'checkout',
+            }):
+                attempt = runner.run(
+                    Task('pricing', 'Implement total.'), worktree, [],
+                    agent_id='coder-1', office_url='http://127.0.0.1:19999',
+                    teammates=['architect', 'coder-2'],
+                )
+            call, = [json.loads(line) for line in requests.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(call['agent_id'], 'coder-1')
+            self.assertEqual(call['office_url'], 'http://127.0.0.1:19999')
+            self.assertEqual(call['teammates'], ['architect', 'coder-2'])
+            self.assertEqual(attempt.agent_id, 'coder-1')
+            self.assertEqual(attempt.usage, {'prompt_tokens': 120, 'completion_tokens': 30, 'total_tokens': 150})
 
 
 if __name__ == '__main__':

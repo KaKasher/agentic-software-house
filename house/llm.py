@@ -35,20 +35,8 @@ def normalize_base_url(value: str) -> str:
     return f'{url.scheme}://{netloc}{path or "/v1"}'
 
 
-def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
-              schema: dict, *, temperature: float = 0.0) -> dict:
+def _post_chat(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[str, str | None]:
     url = f'{normalize_base_url(endpoint.base_url)}/chat/completions'
-    payload = {
-        'model': endpoint.model,
-        'messages': messages,
-        'max_tokens': endpoint.max_tokens,
-        'temperature': temperature,
-        'stream': False,
-        'response_format': {
-            'type': 'json_schema',
-            'json_schema': {'name': schema_name, 'strict': True, 'schema': schema},
-        },
-    }
     request = Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
@@ -76,6 +64,10 @@ def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
         raise LLMError(f'Malformed JSON response from {url}: {error}') from error
     if not isinstance(data, dict):
         raise LLMError(f'Expected JSON object response from {url}, got {type(data).__name__}')
+    usage = data.get('usage')
+    if on_usage is not None and isinstance(usage, dict):
+        on_usage(usage)
+
     choices = data.get('choices')
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise LLMError(f'Missing choices in response from {url}')
@@ -90,7 +82,23 @@ def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
         raise LLMError(f'Empty model content (finish_reason={finish_reason!r})')
     if not isinstance(content, str):
         raise LLMError(f'Expected string message content, got {type(content).__name__}')
+    return content, finish_reason
 
+
+def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
+              schema: dict, *, temperature: float = 0.0, on_usage=None) -> dict:
+    payload = {
+        'model': endpoint.model,
+        'messages': messages,
+        'max_tokens': endpoint.max_tokens,
+        'temperature': temperature,
+        'stream': False,
+        'response_format': {
+            'type': 'json_schema',
+            'json_schema': {'name': schema_name, 'strict': True, 'schema': schema},
+        },
+    }
+    content, finish_reason = _post_chat(endpoint, payload, on_usage=on_usage)
     try:
         parsed = json.loads(content)
     except ValueError as error:
@@ -99,3 +107,16 @@ def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
     if not isinstance(parsed, dict):
         raise LLMError(f'Expected JSON object in model content, got {type(parsed).__name__}')
     return parsed
+
+
+def chat_text(endpoint: Endpoint, messages: list[dict], *, temperature: float = 0.2,
+              max_tokens: int | None = None, on_usage=None) -> str:
+    payload = {
+        'model': endpoint.model,
+        'messages': messages,
+        'max_tokens': endpoint.max_tokens if max_tokens is None else max_tokens,
+        'temperature': temperature,
+        'stream': False,
+    }
+    content, _ = _post_chat(endpoint, payload, on_usage=on_usage)
+    return content.strip()

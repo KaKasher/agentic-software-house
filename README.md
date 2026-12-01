@@ -60,7 +60,17 @@ python3 -m house --backend live --brief projects/csv-reconciliation.md \
   --check "pytest -q" --manage-servers
 ```
 
-Omit `--seed` to start from an empty greenfield repository, or pass `--seed <dir>` to work on an existing project. Use `--no-peer-review`, `--no-resolve-conflicts`, `--no-resume`, or `--no-dspark` to toggle pipeline features.
+Omit `--seed` to start from an empty greenfield repository, or pass `--seed <dir>` to work on an existing project. Live runs load the colleague roster from `config/agents.json` (`--roster <file>` to customize), inject personas (`--no-personas` to disable), enable teammate Q&A/messaging via a local office mailbox (`--no-office-chat` to disable), and record structured events to `events.jsonl` plus aggregated token usage in `report.json`. Use `--no-peer-review`, `--no-resolve-conflicts`, `--no-resume`, or `--no-dspark` to toggle other pipeline features.
+
+### Paired persona comparisons
+
+Run paired with-personas vs. without-personas evaluations under identical settings:
+
+```sh
+python3 -m house.compare --brief projects/csv-reconciliation.md --manage-servers
+```
+
+This writes per-variant runs plus `comparison.json` comparing acceptance rate, elapsed time, token use, rework, office messages, and peer-review influence.
 
 ## Where things live
 

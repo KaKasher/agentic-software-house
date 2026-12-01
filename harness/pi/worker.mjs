@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 const DEFAULT_MAX_TURNS = 16;
 const DEFAULT_LOOP_REDIRECT_AFTER = 2;
 const DEFAULT_LOOP_ABORT_AFTER = 4;
+const OFFICE_TIMEOUT_MS = 30_000;
 const SYSTEM_PROMPT = [
   'You are a coding agent completing a task in the current Git worktree.',
   'Use ls to locate files and read to inspect the assigned source files.',
@@ -43,19 +44,40 @@ function formatAction(name, canonicalArgs) {
   return action.length > 160 ? `${action.slice(0, 157)}...` : action;
 }
 
+function tokenCount(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+}
+
+function addUsage(total, usage) {
+  if (!usage || typeof usage !== 'object') return;
+  const prompt = usage.input != null
+    ? tokenCount(usage.input) + tokenCount(usage.cacheRead) + tokenCount(usage.cacheWrite)
+    : tokenCount(usage.prompt_tokens);
+  const completion = tokenCount(usage.output ?? usage.completion_tokens);
+  const combined = tokenCount(usage.totalTokens ?? usage.total_tokens) || (prompt + completion);
+  total.prompt_tokens += prompt;
+  total.completion_tokens += completion;
+  total.total_tokens += combined;
+}
+
 function buildPrompt(request, resumed) {
+  let prompt;
   if (!resumed) {
-    let prompt = `Task ${request.task_id}\n\n${request.description}`;
+    prompt = `Task ${request.task_id}\n\n${request.description}`;
     if (request.feedback.length) {
       prompt += '\n\nFeedback from the previous attempt:\n' + request.feedback.map((item) => `- ${item}`).join('\n');
     }
-    return prompt;
-  }
-  let prompt = `Continue task ${request.task_id} in the refreshed worktree. Re-read files before editing because prior edits or dependencies may have changed.`;
-  if (request.feedback.length) {
-    prompt += '\n\nFeedback to address:\n' + request.feedback.map((item) => `- ${item}`).join('\n');
   } else {
-    prompt += '\n\nCheck the refreshed worktree and update your changes if needed.';
+    prompt = `Continue task ${request.task_id} in the refreshed worktree. Re-read files before editing because prior edits or dependencies may have changed.`;
+    if (request.feedback.length) {
+      prompt += '\n\nFeedback to address:\n' + request.feedback.map((item) => `- ${item}`).join('\n');
+    } else {
+      prompt += '\n\nCheck the refreshed worktree and update your changes if needed.';
+    }
+  }
+  if (request.office_url && request.agent_id) {
+    const team = request.teammates.length ? ` (${request.teammates.join(', ')})` : '';
+    prompt += `\n\nYou are ${request.agent_id}. Coordinate with teammates${team} using send_message and read_messages when needed.`;
   }
   return prompt;
 }
@@ -70,6 +92,17 @@ function normalizeBaseUrl(value) {
   return url.origin + (path || '/v1');
 }
 
+function normalizeOfficeUrl(value) {
+  const url = new URL(value);
+  const host = url.hostname.toLowerCase();
+  const loopback = host === 'localhost' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host);
+  if (!['http:', 'https:'].includes(url.protocol) || !loopback
+      || url.username || url.password || url.search || url.hash) {
+    throw new Error('office_url must be a loopback HTTP(S) URL without credentials, query, or fragment');
+  }
+  return url.origin + url.pathname.replace(/\/+$/, '');
+}
+
 async function readRequest() {
   process.stdin.setEncoding('utf8');
   let input = '';
@@ -80,13 +113,17 @@ async function readRequest() {
       throw new Error(`${field} must be a nonempty string`);
     }
   }
-  for (const field of ['session_dir', 'session_file', 'system_prompt']) {
+  for (const field of ['session_dir', 'session_file', 'system_prompt', 'agent_id', 'office_url']) {
     if (request[field] != null && (typeof request[field] !== 'string' || !request[field].trim())) {
       throw new Error(`${field} must be a nonempty string`);
     }
   }
   if (!Array.isArray(request.feedback) || request.feedback.some((item) => typeof item !== 'string')) {
     throw new Error('feedback must be an array of strings');
+  }
+  if (request.teammates != null && (!Array.isArray(request.teammates)
+      || request.teammates.some((item) => typeof item !== 'string' || !item.trim()))) {
+    throw new Error('teammates must be an array of nonempty strings');
   }
   for (const field of ['context_window', 'max_tokens']) {
     if (!Number.isSafeInteger(request[field]) || request[field] <= 0) {
@@ -114,6 +151,9 @@ async function readRequest() {
   return {
     ...request,
     base_url: normalizeBaseUrl(request.base_url),
+    agent_id: request.agent_id?.trim() ?? null,
+    office_url: request.office_url != null ? normalizeOfficeUrl(request.office_url) : null,
+    teammates: request.teammates ? request.teammates.map((item) => item.trim()) : [],
     max_turns: maxTurns,
     loop_redirect_after: loopRedirectAfter,
     loop_abort_after: loopAbortAfter,
@@ -223,6 +263,89 @@ function worktreeTools(cwd, { createEditTool, createLsTool, createReadTool, crea
   ];
 }
 
+function formatOfficeMessage(message) {
+  if (typeof message === 'string') return message;
+  if (!message || typeof message !== 'object') return String(message);
+  const author = message.author ?? message.from ?? 'unknown';
+  const kind = message.kind ? ` (${message.kind})` : '';
+  const text = message.text ?? message.content ?? message.body ?? canonicalJson(message);
+  return `[${author}${kind}]: ${text}`;
+}
+
+async function officeRequest(url, options, signal) {
+  const timeout = AbortSignal.timeout(OFFICE_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const response = await fetch(url, { ...options, signal: combined });
+  const body = await response.text();
+  if (!response.ok) {
+    throw new Error(`Office request failed (${response.status}): ${body.slice(0, 200) || response.statusText}`);
+  }
+  return body ? JSON.parse(body) : {};
+}
+
+function officeTools(request) {
+  const recipients = request.teammates.length
+    ? `Colleague ID (${request.teammates.join(', ')}) or 'team'.`
+    : "Colleague ID or 'team'.";
+  const messagesUrl = `${request.office_url}/messages`;
+  const inboxUrl = `${messagesUrl}?agent=${encodeURIComponent(request.agent_id)}`;
+  return [
+    {
+      name: 'send_message',
+      label: 'send_message',
+      description: `Send a message to a teammate or 'team'. ${recipients}`,
+      parameters: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', minLength: 1, description: recipients },
+          kind: { type: 'string', enum: ['question', 'help', 'handoff', 'chat'], description: 'Message kind.' },
+          text: { type: 'string', minLength: 1, description: 'Message content.' },
+        },
+        required: ['to', 'kind', 'text'],
+      },
+      async execute(_id, args, signal) {
+        const to = args.to.trim();
+        const text = args.text.trim();
+        if (!to || !text) throw new Error('to and text must be nonempty strings');
+        const data = await officeRequest(messagesUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            author: request.agent_id,
+            to,
+            kind: args.kind,
+            text,
+            task_id: request.task_id,
+          }),
+        }, signal);
+        const parts = [`Sent ${args.kind} message to ${to}.`];
+        if (data?.reply) parts.push(`Reply:\n${formatOfficeMessage(data.reply)}`);
+        const unread = Array.isArray(data?.unread) ? data.unread : [];
+        if (unread.length) parts.push(`Unread messages:\n${unread.map(formatOfficeMessage).join('\n')}`);
+        return { content: [{ type: 'text', text: parts.join('\n\n') }], details: data };
+      },
+    },
+    {
+      name: 'read_messages',
+      label: 'read_messages',
+      description: 'Read unread messages addressed to you or the team.',
+      parameters: { type: 'object', properties: {} },
+      async execute(_id, _args, signal) {
+        const data = await officeRequest(inboxUrl, { method: 'GET' }, signal);
+        const messages = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.messages)
+            ? data.messages
+            : Array.isArray(data?.unread)
+              ? data.unread
+              : [];
+        const text = messages.length ? messages.map(formatOfficeMessage).join('\n') : 'No unread messages.';
+        return { content: [{ type: 'text', text }], details: { count: messages.length, messages } };
+      },
+    },
+  ];
+}
+
 async function runTask(request, status) {
   const pi = await loadPi();
   const cwd = await realpath(process.cwd());
@@ -273,7 +396,10 @@ async function runTask(request, status) {
     } else {
       sessionManager = pi.SessionManager.inMemory();
     }
-    const customTools = worktreeTools(cwd, pi);
+    const customTools = [
+      ...worktreeTools(cwd, pi),
+      ...(request.office_url && request.agent_id ? officeTools(request) : []),
+    ];
     const { session } = await pi.createAgentSession({
       cwd, agentDir, settingsManager, resourceLoader, modelRuntime: runtime, model,
       thinkingLevel: 'off', sessionManager, noTools: 'builtin',
@@ -350,6 +476,7 @@ async function runTask(request, status) {
       status.turns += 1;
       status.stop_reason = lastMessage.stopReason;
       const { usage, stopReason, errorMessage, content } = lastMessage;
+      addUsage(status.usage, usage);
       emit({ type: 'message_end', role: 'assistant', turn: status.turns,
         usage, stop_reason: stopReason, error: errorMessage, content });
       if (status.turns >= request.max_turns && (stopReason === 'toolUse' || content.some((part) => part.type === 'toolCall'))) {
@@ -381,6 +508,7 @@ const status = {
   session_file: null,
   loop_redirects: 0,
   handoff: null,
+  usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
 };
 try {
   const request = await readRequest();

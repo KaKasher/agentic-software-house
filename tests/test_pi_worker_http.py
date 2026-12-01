@@ -48,11 +48,50 @@ class FakeCompletions(BaseHTTPRequestHandler):
             chunks.append({'id': f'reply_{turn}', 'object': 'chat.completion.chunk',
                            'created': 1, 'model': request['model'],
                            'choices': [{'index': 0, 'delta': data, 'finish_reason': finish}]})
+        chunks.append({
+            'id': f'reply_{turn}', 'object': 'chat.completion.chunk',
+            'created': 1, 'model': request['model'], 'choices': [],
+            'usage': {
+                'prompt_tokens': 100,
+                'completion_tokens': 15,
+                'total_tokens': 115,
+                'prompt_tokens_details': {'cached_tokens': 25},
+            },
+        })
         sse = ''.join(f'data: {json.dumps(chunk)}\n\n' for chunk in chunks) + 'data: [DONE]\n\n'
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
         self.wfile.write(sse.encode('utf-8'))
+
+
+class FakeOffice(BaseHTTPRequestHandler):
+    def log_message(self, _format, *args):
+        pass
+
+    def _send_json(self, payload):
+        body = json.dumps(payload).encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path != '/messages':
+            self.send_error(404)
+            return
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.posts.append(payload)
+        self._send_json(self.server.post_reply)
+
+    def do_GET(self):
+        if not self.path.startswith('/messages?'):
+            self.send_error(404)
+            return
+        self.server.gets.append(self.path)
+        messages = self.server.inbox.pop(0) if self.server.inbox else []
+        self._send_json({'messages': messages})
 
 
 def run_worker(worktree, payload):
@@ -90,6 +129,9 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 first, second, third, fourth = server.requests
                 self.assertTrue(first['stream'])
                 self.assertEqual(first['model'], 'test-model')
+                tool_names = {tool['function']['name'] for tool in first['tools']}
+                self.assertNotIn('send_message', tool_names)
+                self.assertNotIn('read_messages', tool_names)
                 self.assertIn('An empty order must cost zero.', json.dumps(first['messages']))
                 self.assertEqual(second['messages'][-1]['role'], 'tool')
                 self.assertIn('outside the allowed worktree', second['messages'][-1]['content'])
@@ -103,6 +145,7 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertIsNone(result['session_file'])
                 self.assertEqual(result['loop_redirects'], 0)
                 self.assertIsNone(result['handoff'])
+                self.assertEqual(result['usage'], {'prompt_tokens': 400, 'completion_tokens': 60, 'total_tokens': 460})
             finally:
                 server.shutdown()
                 thread.join()
@@ -138,6 +181,7 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 result1 = json.loads(proc1.stdout.splitlines()[-1])
                 self.assertTrue(result1['success'])
                 self.assertEqual(result1['turns'], 3)
+                self.assertEqual(result1['usage'], {'prompt_tokens': 300, 'completion_tokens': 45, 'total_tokens': 345})
                 session_file = result1['session_file']
                 self.assertIsInstance(session_file, str)
                 self.assertTrue(Path(session_file).is_file())
@@ -181,6 +225,7 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertTrue(result2['success'])
                 self.assertEqual(result2['turns'], 2)
                 self.assertEqual(result2['session_file'], session_file)
+                self.assertEqual(result2['usage'], {'prompt_tokens': 200, 'completion_tokens': 30, 'total_tokens': 230})
             finally:
                 server.shutdown()
                 thread.join()
@@ -225,6 +270,102 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertEqual(result['loop_redirects'], 1)
                 self.assertEqual(result['handoff'], handoffs[0]['reason'])
                 self.assertEqual(result['error'], handoffs[0]['reason'])
+                self.assertEqual(result['usage'], {'prompt_tokens': 500, 'completion_tokens': 75, 'total_tokens': 575})
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_office_tools_send_and_read_messages(self):
+        with (
+            TemporaryDirectory() as temp,
+            HTTPServer(('127.0.0.1', 0), FakeCompletions) as server,
+            HTTPServer(('127.0.0.1', 0), FakeOffice) as office,
+        ):
+            server.requests = []
+            turns = {
+                1: ('tool', 'send_message', {
+                    'to': 'architect', 'kind': 'question', 'text': 'What should empty orders cost?',
+                }),
+                2: ('tool', 'read_messages', {}),
+                3: ('tool', 'read_messages', {}),
+                4: ('tool', 'write', {'path': 'pricing.py', 'content': UPDATED}),
+            }
+            server.handler = lambda turn, _req: turns.get(turn, ('text', 'Updated pricing.py after checking with the team.'))
+            office.posts = []
+            office.gets = []
+            office.post_reply = {
+                'ok': True,
+                'reply': {'author': 'architect', 'kind': 'chat', 'text': 'Empty orders must return 0.'},
+                'unread': [],
+            }
+            office.inbox = [[{'author': 'reviewer', 'kind': 'chat', 'text': 'Keep total() pure.'}]]
+            server_thread = Thread(target=server.serve_forever, daemon=True)
+            office_thread = Thread(target=office.serve_forever, daemon=True)
+            server_thread.start()
+            office_thread.start()
+            try:
+                worktree = Path(temp) / 'worktree'
+                worktree.mkdir()
+                path = worktree / 'pricing.py'
+                path.write_text(SEED, encoding='utf-8')
+                proc = run_worker(worktree, {
+                    'task_id': 'pricing',
+                    'description': 'Update pricing.py for empty orders.',
+                    'feedback': [],
+                    'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                    'agent_id': 'coder-1',
+                    'office_url': f'http://127.0.0.1:{office.server_port}',
+                    'teammates': ['architect', 'reviewer'],
+                })
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(path.read_text(encoding='utf-8'), UPDATED)
+                self.assertEqual(len(server.requests), 5)
+                tool_names = {tool['function']['name'] for tool in server.requests[0]['tools']}
+                self.assertIn('send_message', tool_names)
+                self.assertIn('read_messages', tool_names)
+                first_prompt = json.dumps(server.requests[0]['messages'])
+                self.assertIn('coder-1', first_prompt)
+                self.assertIn('architect, reviewer', first_prompt)
+
+                self.assertEqual(office.posts, [{
+                    'author': 'coder-1',
+                    'to': 'architect',
+                    'kind': 'question',
+                    'text': 'What should empty orders cost?',
+                    'task_id': 'pricing',
+                }])
+                self.assertEqual(office.gets, ['/messages?agent=coder-1', '/messages?agent=coder-1'])
+
+                self.assertEqual(server.requests[1]['messages'][-1]['role'], 'tool')
+                self.assertIn('Sent question message to architect.', server.requests[1]['messages'][-1]['content'])
+                self.assertIn('Empty orders must return 0.', server.requests[1]['messages'][-1]['content'])
+                self.assertEqual(server.requests[2]['messages'][-1]['role'], 'tool')
+                self.assertIn('[reviewer (chat)]: Keep total() pure.', server.requests[2]['messages'][-1]['content'])
+                self.assertEqual(server.requests[3]['messages'][-1]['role'], 'tool')
+                self.assertIn('No unread messages.', server.requests[3]['messages'][-1]['content'])
+
+                result = json.loads(proc.stdout.splitlines()[-1])
+                self.assertTrue(result['success'])
+                self.assertEqual(result['turns'], 5)
+                self.assertEqual(result['usage'], {'prompt_tokens': 500, 'completion_tokens': 75, 'total_tokens': 575})
+
+                bad = run_worker(worktree, {
+                    'task_id': 'pricing',
+                    'description': 'Update pricing.py.',
+                    'feedback': [],
+                    'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                    'agent_id': 'coder-1',
+                    'office_url': 'http://example.com:8080',
+                })
+                self.assertEqual(bad.returncode, 1)
+                bad_result = json.loads(bad.stdout.splitlines()[-1])
+                self.assertFalse(bad_result['success'])
+                self.assertIn('loopback', bad_result['error'])
+                self.assertEqual(bad_result['usage'], {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0})
+            finally:
+                server.shutdown()
+                office.shutdown()
+                server_thread.join()
+                office_thread.join()

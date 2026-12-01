@@ -34,6 +34,8 @@ class PiAttempt:
     turns: int = 0
     loop_redirects: int = 0
     handoff: str | None = None
+    agent_id: str | None = None
+    usage: dict[str, int] | None = None
 
 
 class PiRunner:
@@ -52,11 +54,13 @@ class PiRunner:
         self.sessions: dict[str, str] = {}
         self._lock = Lock()
 
-    def run(self, task, path, feedback, *, system_prompt: str | None = None):
+    def run(self, task, path, feedback, *, system_prompt: str | None = None,
+            agent_id: str | None = None, office_url: str | None = None,
+            teammates: list[str] | None = None):
         path = Path(path)
         stdout = self.logs / f'{path.name}.ndjson'
         stderr = self.logs / f'{path.name}.stderr.log'
-        attempt = PiAttempt(task.id, str(path), str(stdout), str(stderr))
+        attempt = PiAttempt(task.id, str(path), str(stdout), str(stderr), agent_id=agent_id)
         with self._lock:
             self.attempts[path.name] = attempt
             prior_session = self.sessions.get(task.id) if self.resume else None
@@ -73,6 +77,12 @@ class PiRunner:
             request['max_turns'] = self.max_turns
         if system_prompt is not None:
             request['system_prompt'] = system_prompt
+        if agent_id is not None:
+            request['agent_id'] = agent_id
+        if office_url is not None:
+            request['office_url'] = office_url
+        if teammates is not None:
+            request['teammates'] = list(teammates)
         if self.sessions_dir is not None:
             request['session_dir'] = str(self.sessions_dir)
             if prior_session:
@@ -113,6 +123,9 @@ class PiRunner:
         handoff = result.get('handoff')
         if isinstance(handoff, str) and handoff:
             attempt.handoff = handoff
+        usage = _parse_usage(result.get('usage'))
+        if usage is not None:
+            attempt.usage = usage
         session_file = result.get('session_file')
         if isinstance(session_file, str) and session_file:
             attempt.session_file = session_file
@@ -156,6 +169,18 @@ class PiCheckout(CheckoutDemo):
 
     def work(self, task, path, feedback):
         self.runner.run(task, path, feedback)
+
+
+def _parse_usage(raw):
+    if not isinstance(raw, dict):
+        return None
+    usage = {}
+    for key in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
+        value = raw.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return None
+        usage[key] = value
+    return usage
 
 
 def _read_result(stdout):

@@ -23,13 +23,28 @@ from house.workspace import GitConflict, Workspace
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _chat_reply(obj: dict) -> dict:
-    return {
+def _chat_reply(obj: dict, usage: dict | None = None) -> dict:
+    payload = {
         'choices': [{
             'finish_reason': 'stop',
             'message': {'role': 'assistant', 'content': json.dumps(obj)},
         }],
     }
+    if usage is not None:
+        payload['usage'] = usage
+    return payload
+
+
+def _text_reply(text: str, usage: dict | None = None) -> dict:
+    payload = {
+        'choices': [{
+            'finish_reason': 'stop',
+            'message': {'role': 'assistant', 'content': text},
+        }],
+    }
+    if usage is not None:
+        payload['usage'] = usage
+    return payload
 
 
 @contextmanager
@@ -242,6 +257,54 @@ MANAGED_MODEL_SERVER = dedent('''\
 
     server = ReusableServer(('127.0.0.1', port), Handler)
     server.serve_forever()
+''')
+
+
+FAKE_NODE_OFFICE = dedent('''\
+    import json
+    import os
+    from pathlib import Path
+    import sys
+    from urllib.request import Request, urlopen
+
+    req = json.load(sys.stdin)
+    with Path(os.environ['LIVE_TEST_WORKER_LOG']).open('a', encoding='utf-8') as log:
+        log.write(json.dumps(req) + '\\n')
+
+    cwd = Path.cwd()
+    task_id = req['task_id']
+    if task_id == 'core':
+        prefix = 'hi '
+        if req.get('office_url'):
+            payload = json.dumps({
+                'author': req['agent_id'],
+                'to': 'marek-marucha',
+                'kind': 'question',
+                'text': 'Should greet return uppercase?',
+                'task_id': task_id,
+            }).encode('utf-8')
+            post = Request(
+                f"{req['office_url']}/messages",
+                data=payload,
+                headers={'Content-Type': 'application/json'},
+                method='POST',
+            )
+            with urlopen(post, timeout=5) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            if data.get('reply') and 'HI' in data['reply']['text']:
+                prefix = 'HI '
+        (cwd / 'core.py').write_text(f'def greet(name):\\n    return f"{prefix}{{name}}"\\n', encoding='utf-8')
+    elif task_id == 'cli':
+        (cwd / 'cli.py').write_text(
+            'from core import greet\\n\\ndef run(name):\\n    return greet(name)\\n',
+            encoding='utf-8',
+        )
+
+    print(json.dumps({
+        'type': 'result', 'success': True, 'turns': 1,
+        'session_file': None, 'loop_redirects': 0, 'handoff': None,
+        'usage': {'prompt_tokens': 30, 'completion_tokens': 10, 'total_tokens': 40},
+    }), flush=True)
 ''')
 
 
@@ -674,17 +737,180 @@ class LivePipelineTests(unittest.TestCase):
         # 3. CLI flag validation rejects incompatible flag combinations
         for argv in (
             ['--backend', 'scripted', '--brief', 'hi'],
+            ['--backend', 'scripted', '--no-personas'],
             ['--backend', 'pi', '--seed', '.'],
             ['--backend', 'pi', '--check', 'true'],
             ['--backend', 'pi', '--manage-servers'],
+            ['--backend', 'pi', '--no-office-chat'],
+            ['--backend', 'pi', '--roster', 'config/agents.json'],
             ['--backend', 'live', '--rework'],
             ['--backend', 'live', '--check-timeout', '0'],
             ['--backend', 'live', '--pi-max-turns', '0'],
             ['--backend', 'live', '--manage-servers', '--pi-url', 'https://example.com'],
+            ['--backend', 'live', '--roster', 'nonexistent-roster.json'],
         ):
             with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
                 cli_main(argv)
             self.assertNotEqual(ctx.exception.code, 0)
+
+    def test_roster_personas_office_chat_events_and_usage(self):
+        plan_msgs, review_msgs, peer_msgs, office_msgs = [], [], [], []
+
+        def planner_handler(req):
+            if req['schema'] == 'project_plan':
+                plan_msgs.append(req['body']['messages'])
+                return 200, _chat_reply(
+                    {
+                        'tasks': [
+                            {'id': 'core', 'description': 'Implement greet in core.py',
+                             'depends_on': [], 'context_k': 32, 'owner': 'zaneta-zaba'},
+                            {'id': 'cli', 'description': 'Call greet in cli.py',
+                             'depends_on': ['core'], 'context_k': 32, 'owner': 'michal-taczka'},
+                        ],
+                        'acceptance_criteria': ['cli.run calls core.greet'],
+                    },
+                    usage={'prompt_tokens': 100, 'completion_tokens': 25, 'total_tokens': 125},
+                )
+            if req['schema'] == 'final_review':
+                review_msgs.append(req['body']['messages'])
+                return 200, _chat_reply(
+                    {'accepted': True, 'findings': []},
+                    usage={'prompt_tokens': 80, 'completion_tokens': 15, 'total_tokens': 95},
+                )
+            return 400, {'error': f"unexpected planner schema {req['schema']}"}
+
+        def worker_handler(req):
+            if req['schema'] == 'peer_review':
+                peer_msgs.append(req['body']['messages'])
+                return 200, _chat_reply(
+                    {'approved': True, 'comments': ['Clean diff']},
+                    usage={'prompt_tokens': 40, 'completion_tokens': 10, 'total_tokens': 50},
+                )
+            if req['schema'] is None:
+                office_msgs.append(req['body'])
+                return 200, _text_reply(
+                    'Use HI prefix in greet().',
+                    usage={'prompt_tokens': 20, 'completion_tokens': 8, 'total_tokens': 28},
+                )
+            return 400, {'error': f"unexpected worker schema {req['schema']}"}
+
+        with TemporaryDirectory() as temp, \
+                mock_llm_server(planner_handler) as (planner_url, _), \
+                mock_llm_server(worker_handler) as (worker_url, _):
+            root = Path(temp)
+            _write_fake_node(root, FAKE_NODE_OFFICE)
+            env_base = {**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH']}
+
+            # 1. Default live run: personas + office chat + events + usage
+            log_on = root / 'workers-on.ndjson'
+            out_on = root / 'run-on'
+            proc = subprocess.run(
+                [
+                    sys.executable, '-m', 'house', '--backend', 'live',
+                    '--brief', 'Build core.py and cli.py greeting helper.',
+                    '--check', f'{sys.executable} -c "import cli; assert cli.run(\'Ada\') == \'HI Ada\'"',
+                    '--planner-url', planner_url, '--planner-model', 'mock-inkling',
+                    '--pi-url', worker_url, '--pi-model', 'mock-nanbeige',
+                    '--workers', '2', '--rounds', '2', '--out', str(out_on),
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+                env={**env_base, 'LIVE_TEST_WORKER_LOG': str(log_on)},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+            self.assertIn('Ewa Borsuk', plan_msgs[0][0]['content'])
+            self.assertIn('zaneta-zaba', plan_msgs[0][1]['content'])
+            self.assertIn('michal-taczka', plan_msgs[0][1]['content'])
+
+            worker_calls = [json.loads(line) for line in log_on.read_text(encoding='utf-8').splitlines()]
+            by_task = {call['task_id']: call for call in worker_calls}
+            self.assertEqual(by_task['core']['agent_id'], 'zaneta-zaba')
+            self.assertEqual(by_task['cli']['agent_id'], 'michal-taczka')
+            self.assertIn('Żaneta Żaba', by_task['core']['system_prompt'])
+            self.assertIn('Michał Taczka', by_task['cli']['system_prompt'])
+            self.assertTrue(by_task['core']['office_url'].startswith('http://127.0.0.1:'))
+            self.assertIn('marek-marucha', by_task['core']['teammates'])
+            self.assertNotIn('zaneta-zaba', by_task['core']['teammates'])
+
+            # Idle colleague replied via chat_text with Marek's persona
+            self.assertEqual(len(office_msgs), 1)
+            self.assertEqual(office_msgs[0]['max_tokens'], 256)
+            self.assertIn('Marek Marucha', office_msgs[0]['messages'][0]['content'])
+            self.assertIn('Should greet return uppercase?', office_msgs[0]['messages'][1]['content'])
+
+            # Peer review selected collaborator on dependent/prerequisite task, never the owner
+            report = json.loads((out_on / 'report.json').read_text(encoding='utf-8'))
+            self.assertTrue(report['personas'])
+            self.assertEqual(len(report['roster']), 6)
+            self.assertEqual(report['peer_comments']['core']['reviewer_id'], 'michal-taczka')
+            self.assertEqual(report['peer_comments']['cli']['reviewer_id'], 'zaneta-zaba')
+            peer_systems = [m[0]['content'] for m in peer_msgs]
+            self.assertTrue(any('Michał Taczka' in s for s in peer_systems))
+            self.assertTrue(any('Żaneta Żaba' in s for s in peer_systems))
+
+            # Final reviewer got Tomek's persona and reviewer IDs in peer summary
+            self.assertIn('Tomek Wróbel', review_msgs[0][0]['content'])
+            self.assertIn('by michal-taczka', review_msgs[0][1]['content'])
+            self.assertIn('by zaneta-zaba', review_msgs[0][1]['content'])
+
+            # Office messages, events.jsonl, and aggregated usage tokens
+            self.assertEqual(len(report['office_messages']), 2)
+            self.assertEqual(report['office_messages'][0]['author'], 'zaneta-zaba')
+            self.assertEqual(report['office_messages'][1]['author'], 'marek-marucha')
+            self.assertEqual(report['events_file'], str(out_on / 'events.jsonl'))
+
+            events = [json.loads(line) for line in (out_on / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual([e['seq'] for e in events], list(range(1, len(events) + 1)))
+            event_types = {e['type'] for e in events}
+            for expected in (
+                'phase_changed', 'plan_created', 'task_started', 'message_sent',
+                'message_observed', 'task_completed', 'peer_reviewed',
+                'check_finished', 'final_reviewed', 'run_finished',
+            ):
+                self.assertIn(expected, event_types)
+
+            usage = report['usage']
+            self.assertEqual(usage['total'], {'prompt_tokens': 340, 'completion_tokens': 88, 'total_tokens': 428})
+            self.assertEqual(usage['by_phase']['plan']['total_tokens'], 125)
+            self.assertEqual(usage['by_phase']['work']['total_tokens'], 80)
+            self.assertEqual(usage['by_phase']['office_chat']['total_tokens'], 28)
+            self.assertEqual(usage['by_phase']['peer_review']['total_tokens'], 100)
+            self.assertEqual(usage['by_phase']['review']['total_tokens'], 95)
+            self.assertEqual(usage['by_agent']['marek-marucha']['total_tokens'], 28)
+            self.assertEqual(usage['by_agent']['ewa-borsuk']['total_tokens'], 125)
+            self.assertEqual(usage['by_agent']['tomek-wrobel']['total_tokens'], 95)
+
+            # 2. --no-personas --no-office-chat omits persona prompts and office server
+            plan_msgs.clear()
+            review_msgs.clear()
+            peer_msgs.clear()
+            office_msgs.clear()
+            log_off = root / 'workers-off.ndjson'
+            out_off = root / 'run-off'
+            proc_off = subprocess.run(
+                [
+                    sys.executable, '-m', 'house', '--backend', 'live',
+                    '--brief', 'Build core.py and cli.py greeting helper.',
+                    '--check', f'{sys.executable} -c "import cli; assert cli.run(\'Ada\') == \'hi Ada\'"',
+                    '--planner-url', planner_url, '--planner-model', 'mock-inkling',
+                    '--pi-url', worker_url, '--pi-model', 'mock-nanbeige',
+                    '--no-personas', '--no-office-chat', '--out', str(out_off),
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+                env={**env_base, 'LIVE_TEST_WORKER_LOG': str(log_off)},
+            )
+            self.assertEqual(proc_off.returncode, 0, proc_off.stdout + proc_off.stderr)
+            self.assertNotIn('Ewa Borsuk', plan_msgs[0][0]['content'])
+            self.assertNotIn('Tomek Wróbel', review_msgs[0][0]['content'])
+            self.assertFalse(any('Michał Taczka' in m[0]['content'] or 'Żaneta Żaba' in m[0]['content'] for m in peer_msgs))
+            self.assertEqual(office_msgs, [])
+            calls_off = [json.loads(line) for line in log_off.read_text(encoding='utf-8').splitlines()]
+            for call in calls_off:
+                self.assertNotIn('system_prompt', call)
+                self.assertNotIn('office_url', call)
+            report_off = json.loads((out_off / 'report.json').read_text(encoding='utf-8'))
+            self.assertFalse(report_off['personas'])
+            self.assertEqual(report_off['office_messages'], [])
 
 
 if __name__ == '__main__':

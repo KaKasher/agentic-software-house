@@ -15,6 +15,7 @@ class Task:
     description: str
     depends_on: tuple[str, ...] = ()
     context_k: int = 64
+    owner: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,7 +84,11 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
         emit(f'Pi configuration: up to {workers} worker(s), {live_context} tokens per worker')
     resolver = getattr(backend, 'resolve_conflict', None)
     peer_review = getattr(backend, 'peer_review', None)
+    on_round = getattr(backend, 'on_round', None)
+    on_task_committed = getattr(backend, 'on_task_committed', None)
     for round_number in range(1, max_rounds + 1):
+        if on_round is not None:
+            on_round(round_number)
         emit(f'Round {round_number}: working on {len(pending)} task(s)')
         round_tasks = [task_id for task_id in order if task_id in pending]
         done = set(order) - pending
@@ -135,6 +140,8 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
                               candidate_commit, failures)
             for task_id in batch:
                 commits[task_id] = workspace.commit_task(task_id)
+                if on_task_committed is not None:
+                    on_task_committed(task_id, commits[task_id])
                 emit(f'Completed {task_id}')
             pending.difference_update(batch)
             done.update(batch)
