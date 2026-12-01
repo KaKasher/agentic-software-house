@@ -1,0 +1,226 @@
+from dataclasses import dataclass
+import http.client
+import os
+from pathlib import Path
+import signal
+import subprocess
+import threading
+import time
+import urllib.error
+from urllib.parse import urlsplit
+import urllib.request
+
+
+class ServerError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class ServerSpec:
+    name: str
+    command: tuple[str, ...]
+    base_url: str
+    model: str
+    env: dict[str, str] | None = None
+    cwd: Path | None = None
+    health_timeout: float = 120.0
+    stop_timeout: float = 15.0
+
+    def health_url(self) -> str:
+        parts = urlsplit(self.base_url)
+        if not parts.scheme or not parts.netloc:
+            raise ValueError(f'Invalid base_url: {self.base_url!r}')
+        return f'{parts.scheme}://{parts.netloc}/health'
+
+
+class ServerManager:
+    def __init__(self, specs: dict[str, ServerSpec], log_dir: Path, emit=print,
+                 poll_interval: float = 0.25):
+        self._specs = dict(specs)
+        self._log_dir = Path(log_dir)
+        self._emit = emit
+        self._poll_interval = poll_interval
+        self._lock = threading.Lock()
+        self._process: subprocess.Popen | None = None
+        self._log_file = None
+        self.active: str | None = None
+        self.transitions: list[dict] = []
+
+    def ensure(self, name: str) -> ServerSpec:
+        spec = self._specs[name]
+        url = spec.health_url()
+        with self._lock:
+            if self.active == name and self._process is not None and self._process.poll() is None:
+                return spec
+            self._stop_locked()
+            self._log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = self._log_dir / f'{name}.server.log'
+            log_file = log_path.open('ab')
+            offset = log_file.seek(0, os.SEEK_END)
+            env = {**os.environ, **spec.env} if spec.env else None
+            self._emit(f'Starting model server {name} ({spec.model})')
+            process = None
+            try:
+                try:
+                    process = subprocess.Popen(
+                        spec.command, cwd=spec.cwd, env=env, stdout=log_file,
+                        stderr=subprocess.STDOUT, start_new_session=os.name == 'posix',
+                    )
+                except OSError as error:
+                    raise ServerError(f'Failed to start server {name}: {error}') from error
+                self._wait_healthy(spec, url, process, log_path, offset)
+            except BaseException:
+                try:
+                    if process is not None:
+                        _terminate(process, spec.stop_timeout)
+                finally:
+                    log_file.close()
+                raise
+            self._process = process
+            self._log_file = log_file
+            self.active = name
+            self.transitions.append({'action': 'start', 'name': name, 'pid': process.pid})
+            self._emit(f'Model server {name} ready at {spec.base_url}')
+            return spec
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+    def __enter__(self) -> 'ServerManager':
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.stop()
+
+    def _stop_locked(self) -> None:
+        process, name, log_file = self._process, self.active, self._log_file
+        self._process = self.active = self._log_file = None
+        if process is None:
+            return
+        timeout = self._specs[name].stop_timeout if name in self._specs else 15.0
+        self._emit(f'Stopping model server {name} (pid {process.pid})')
+        try:
+            _terminate(process, timeout)
+        finally:
+            if log_file is not None:
+                log_file.close()
+        self.transitions.append({'action': 'stop', 'name': name, 'pid': process.pid})
+
+    def _wait_healthy(self, spec: ServerSpec, url: str, process: subprocess.Popen,
+                      log_path: Path, offset: int) -> None:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        deadline = time.monotonic() + spec.health_timeout
+        last_error = 'no response'
+        while True:
+            code = process.poll()
+            if code is not None:
+                raise ServerError(_with_log(
+                    f'Server {spec.name} exited with status {code} during startup', log_path, offset
+                ))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ServerError(_with_log(
+                    f'Server {spec.name} did not become healthy at {url} '
+                    f'within {spec.health_timeout:g}s ({last_error})', log_path, offset
+                ))
+            try:
+                with opener.open(url, timeout=min(2.0, remaining)) as response:
+                    if response.status == 200:
+                        return
+                    last_error = f'HTTP {response.status}'
+            except urllib.error.HTTPError as error:
+                last_error = f'HTTP {error.code}'
+                error.close()
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
+                last_error = str(error)
+            if process.poll() is not None:
+                continue
+            sleep_for = min(self._poll_interval, max(0.0, deadline - time.monotonic()))
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+
+
+def _terminate(process: subprocess.Popen, timeout: float) -> None:
+    def send(sig):
+        if os.name == 'posix':
+            try:
+                os.killpg(process.pid, sig)
+            except ProcessLookupError:
+                pass
+        else:
+            process.terminate() if sig == signal.SIGTERM else process.kill()
+
+    if process.poll() is None:
+        send(signal.SIGTERM)
+        try:
+            process.wait(timeout=timeout)
+            return
+        except subprocess.TimeoutExpired:
+            send(signal.SIGKILL)
+    process.wait()
+
+
+def _with_log(message: str, path: Path, offset: int, limit: int = 2000) -> str:
+    try:
+        with path.open('rb') as log:
+            size = log.seek(0, os.SEEK_END)
+            log.seek(max(offset, size - limit))
+            tail = log.read().decode('utf-8', errors='replace').strip()
+    except OSError:
+        tail = ''
+    return f'{message}\n{tail}' if tail else message
+
+
+def _ld_library_path(*dirs: Path) -> str:
+    existing = os.environ.get('LD_LIBRARY_PATH')
+    return ':'.join([str(d) for d in dirs] + ([existing] if existing else []))
+
+
+def nanbeige_spec(root: Path, *, port: int = 8080, workers: int = 1, context_per_slot: int = 32768,
+                  model_alias: str = 'Nanbeige4.2-3B', kv_quant: str | None = None) -> ServerSpec:
+    if workers < 1 or context_per_slot < 1:
+        raise ValueError('workers and context_per_slot must be positive')
+    root = Path(root)
+    runtime = root / '.tools/llama-b12110'
+    bin_dir = runtime / 'llama-b12110'
+    cuda = runtime / 'cudart-llama-b12110-bin-ubuntu-cuda-12.8-x64'
+    total_context = workers * context_per_slot
+    kv = kv_quant if kv_quant is not None else ('q4_0' if total_context > 65536 else None)
+    command = [
+        str(bin_dir / 'llama-server'), '-m', str(root / 'models/nanbeige/Nanbeige4.2-3B-Q4_K_M.gguf'),
+        '--alias', model_alias, '--host', '127.0.0.1', '--port', str(port),
+        '-ngl', '99', '-c', str(total_context), '-np', str(workers), '-no-kvu', '-fa', 'on',
+        *(['-ctk', kv, '-ctv', kv] if kv else []), '--fit', 'off',
+    ]
+    return ServerSpec(
+        name='nanbeige', command=tuple(command), base_url=f'http://127.0.0.1:{port}',
+        model=model_alias, env={'LD_LIBRARY_PATH': _ld_library_path(bin_dir, cuda)}, cwd=root,
+    )
+
+
+def inkling_spec(root: Path, *, port: int = 8082, context: int = 32768,
+                 model_alias: str = 'inkling-2-mini', dspark: bool = True,
+                 kv_cache: str = 'f16') -> ServerSpec:
+    if context < 1:
+        raise ValueError('context must be positive')
+    root = Path(root)
+    runtime = root / '.tools/llama-unsloth-b12588'
+    cuda = root / '.tools/llama-b12110/cudart-llama-b12110-bin-ubuntu-cuda-12.8-x64'
+    models = root / 'models/inkling'
+    draft = (
+        ['--model-draft', str(models / 'dspark-Inkling-2-Mini-Q8_0.gguf'),
+         '--spec-type', 'draft-dspark', '--spec-draft-n-max', '3', '--n-gpu-layers-draft', '99']
+        if dspark else []
+    )
+    command = (
+        str(runtime / 'llama-server'), '-m', str(models / 'Inkling-2-Mini-UD-Q4_K_XL.gguf'),
+        *draft, '--jinja', '-ngl', '99', '-c', str(context), '-np', '1',
+        '-fa', 'on', '-ctk', kv_cache, '-ctv', kv_cache, '--fit', 'off',
+        '--temp', '1.0', '--top-p', '1.0', '--top-k', '0', '--min-p', '0.0',
+        '--host', '127.0.0.1', '--port', str(port), '--alias', model_alias,
+    )
+    return ServerSpec(
+        name='inkling', command=command, base_url=f'http://127.0.0.1:{port}',
+        model=model_alias, env={'LD_LIBRARY_PATH': _ld_library_path(runtime, cuda)}, cwd=root,
+    )

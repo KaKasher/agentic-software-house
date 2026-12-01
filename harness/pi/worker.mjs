@@ -1,9 +1,11 @@
-import { constants, createReadStream } from 'node:fs';
+import { constants, createReadStream, existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-const MAX_TURNS = 16;
+const DEFAULT_MAX_TURNS = 16;
+const DEFAULT_LOOP_REDIRECT_AFTER = 2;
+const DEFAULT_LOOP_ABORT_AFTER = 4;
 const SYSTEM_PROMPT = [
   'You are a coding agent completing a task in the current Git worktree.',
   'Use ls to locate files and read to inspect the assigned source files.',
@@ -13,6 +15,49 @@ const SYSTEM_PROMPT = [
 
 function emit(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.keys(value).sort()
+      .filter((key) => value[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+function toolResultText(result) {
+  if (typeof result === 'string') return result;
+  if (Array.isArray(result?.content)) {
+    return result.content
+      .map((part) => (part?.type === 'text' ? part.text : canonicalJson(part)))
+      .join('\n');
+  }
+  return canonicalJson(result);
+}
+
+function formatAction(name, canonicalArgs) {
+  const action = `${name}(${canonicalArgs})`;
+  return action.length > 160 ? `${action.slice(0, 157)}...` : action;
+}
+
+function buildPrompt(request, resumed) {
+  if (!resumed) {
+    let prompt = `Task ${request.task_id}\n\n${request.description}`;
+    if (request.feedback.length) {
+      prompt += '\n\nFeedback from the previous attempt:\n' + request.feedback.map((item) => `- ${item}`).join('\n');
+    }
+    return prompt;
+  }
+  let prompt = `Continue task ${request.task_id} in the refreshed worktree. Re-read files before editing because prior edits or dependencies may have changed.`;
+  if (request.feedback.length) {
+    prompt += '\n\nFeedback to address:\n' + request.feedback.map((item) => `- ${item}`).join('\n');
+  } else {
+    prompt += '\n\nCheck the refreshed worktree and update your changes if needed.';
+  }
+  return prompt;
 }
 
 function normalizeBaseUrl(value) {
@@ -35,6 +80,11 @@ async function readRequest() {
       throw new Error(`${field} must be a nonempty string`);
     }
   }
+  for (const field of ['session_dir', 'session_file', 'system_prompt']) {
+    if (request[field] != null && (typeof request[field] !== 'string' || !request[field].trim())) {
+      throw new Error(`${field} must be a nonempty string`);
+    }
+  }
   if (!Array.isArray(request.feedback) || request.feedback.some((item) => typeof item !== 'string')) {
     throw new Error('feedback must be an array of strings');
   }
@@ -46,7 +96,28 @@ async function readRequest() {
   if (request.max_tokens >= request.context_window) {
     throw new Error('max_tokens must be smaller than context_window');
   }
-  return { ...request, base_url: normalizeBaseUrl(request.base_url) };
+  const maxTurns = request.max_turns ?? DEFAULT_MAX_TURNS;
+  const loopRedirectAfter = request.loop_redirect_after ?? DEFAULT_LOOP_REDIRECT_AFTER;
+  const loopAbortAfter = request.loop_abort_after ?? DEFAULT_LOOP_ABORT_AFTER;
+  for (const [field, value] of [
+    ['max_turns', maxTurns],
+    ['loop_redirect_after', loopRedirectAfter],
+    ['loop_abort_after', loopAbortAfter],
+  ]) {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new Error(`${field} must be a positive integer`);
+    }
+  }
+  if (loopAbortAfter <= loopRedirectAfter) {
+    throw new Error('loop_abort_after must be greater than loop_redirect_after');
+  }
+  return {
+    ...request,
+    base_url: normalizeBaseUrl(request.base_url),
+    max_turns: maxTurns,
+    loop_redirect_after: loopRedirectAfter,
+    loop_abort_after: loopAbortAfter,
+  };
 }
 
 async function loadPi() {
@@ -184,48 +255,118 @@ async function runTask(request, status) {
       getPrompts: () => ({ prompts: [], diagnostics: [] }),
       getThemes: () => ({ themes: [], diagnostics: [] }),
       getAgentsFiles: () => ({ agentsFiles: [] }),
-      getSystemPrompt: () => SYSTEM_PROMPT,
+      getSystemPrompt: () => request.system_prompt || SYSTEM_PROMPT,
       getSystemPromptSource: () => undefined,
       getAppendSystemPrompt: () => [],
       getAppendSystemPromptSources: () => [],
       extendResources() {},
       async reload() {},
     };
+    if (request.session_dir) await mkdir(request.session_dir, { recursive: true });
+    let sessionManager;
+    let resumed = false;
+    if (request.session_file && existsSync(request.session_file)) {
+      sessionManager = pi.SessionManager.open(request.session_file, request.session_dir, cwd);
+      resumed = sessionManager.buildSessionContext().messages.length > 0;
+    } else if (request.session_dir) {
+      sessionManager = pi.SessionManager.create(cwd, request.session_dir);
+    } else {
+      sessionManager = pi.SessionManager.inMemory();
+    }
     const customTools = worktreeTools(cwd, pi);
     const { session } = await pi.createAgentSession({
       cwd, agentDir, settingsManager, resourceLoader, modelRuntime: runtime, model,
-      thinkingLevel: 'off', sessionManager: pi.SessionManager.inMemory(), noTools: 'builtin',
+      thinkingLevel: 'off', sessionManager, noTools: 'builtin',
       tools: customTools.map((tool) => tool.name), customTools,
     });
 
     let lastMessage;
     let reachedTurnLimit = false;
+    const seenObservations = new Set();
+    const pendingArgs = new Map();
+    let noProgressTurns = 0;
+    let turnTools = 0;
+    let turnProgress = false;
+    let turnRepeated = null;
     session.subscribe((event) => {
-      if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') emit(event);
-      if (reachedTurnLimit || event.type !== 'message_end' || event.message.role !== 'assistant') return;
+      if (reachedTurnLimit || status.handoff) return;
+      if (event.type === 'turn_start') {
+        turnTools = 0;
+        turnProgress = false;
+        turnRepeated = null;
+        return;
+      }
+      if (event.type === 'tool_execution_start') {
+        pendingArgs.set(event.toolCallId, event.args);
+        emit(event);
+        return;
+      }
+      if (event.type === 'tool_execution_end') {
+        emit(event);
+        turnTools += 1;
+        const canonicalArgs = canonicalJson(pendingArgs.get(event.toolCallId));
+        pendingArgs.delete(event.toolCallId);
+        if (!event.isError && (event.toolName === 'edit' || event.toolName === 'write')) {
+          seenObservations.clear();
+          turnProgress = true;
+        } else {
+          const key = JSON.stringify([event.toolName, canonicalArgs, Boolean(event.isError), toolResultText(event.result)]);
+          if (!seenObservations.has(key)) {
+            seenObservations.add(key);
+            turnProgress = true;
+          } else {
+            turnRepeated = formatAction(event.toolName, canonicalArgs);
+          }
+        }
+        return;
+      }
+      if (event.type === 'turn_end') {
+        if (turnTools > 0) {
+          if (turnProgress) {
+            noProgressTurns = 0;
+          } else {
+            noProgressTurns += 1;
+            if (noProgressTurns >= request.loop_abort_after) {
+              status.handoff = `Repeated ${turnRepeated ?? 'identical tool calls'} for ${noProgressTurns} turns without progress`;
+              emit({ type: 'loop_handoff', turn: status.turns, reason: status.handoff });
+              void session.abort();
+            } else if (noProgressTurns === request.loop_redirect_after) {
+              status.loop_redirects += 1;
+              emit({ type: 'loop_redirect', turn: status.turns, no_progress_turns: noProgressTurns });
+              void session.steer(
+                `You repeated ${turnRepeated ?? 'the same tool call'} for ${noProgressTurns} turns without new observations or edits. `
+                + 'Stop repeating identical tool calls; either make a concrete edit/write or reply with a concise blocker handoff.',
+              );
+            }
+          }
+        }
+        turnTools = 0;
+        turnProgress = false;
+        turnRepeated = null;
+        return;
+      }
+      if (event.type !== 'message_end' || event.message.role !== 'assistant') return;
       lastMessage = event.message;
       status.turns += 1;
       status.stop_reason = lastMessage.stopReason;
       const { usage, stopReason, errorMessage, content } = lastMessage;
       emit({ type: 'message_end', role: 'assistant', turn: status.turns,
         usage, stop_reason: stopReason, error: errorMessage, content });
-      if (status.turns >= MAX_TURNS && (stopReason === 'toolUse' || content.some((part) => part.type === 'toolCall'))) {
+      if (status.turns >= request.max_turns && (stopReason === 'toolUse' || content.some((part) => part.type === 'toolCall'))) {
         reachedTurnLimit = true;
         void session.abort();
       }
     });
 
     try {
-      let prompt = `Task ${request.task_id}\n\n${request.description}`;
-      if (request.feedback.length) {
-        prompt += '\n\nFeedback from the previous attempt:\n' + request.feedback.map((item) => `- ${item}`).join('\n');
-      }
-      await session.prompt(prompt);
-      if (reachedTurnLimit) throw new Error(`Pi reached the ${MAX_TURNS}-turn limit`);
+      await session.prompt(buildPrompt(request, resumed));
+      if (status.handoff) throw new Error(status.handoff);
+      if (reachedTurnLimit) throw new Error(`Pi reached the ${request.max_turns}-turn limit`);
       if (lastMessage?.stopReason !== 'stop') {
         throw new Error(lastMessage?.errorMessage || `Pi ended with ${lastMessage?.stopReason ?? 'no assistant response'}`);
       }
     } finally {
+      status.session_file = session.sessionFile && existsSync(session.sessionFile) ? session.sessionFile : null;
       session.dispose();
     }
   } finally {
@@ -233,7 +374,14 @@ async function runTask(request, status) {
   }
 }
 
-const status = { task_id: null, turns: 0, stop_reason: null };
+const status = {
+  task_id: null,
+  turns: 0,
+  stop_reason: null,
+  session_file: null,
+  loop_redirects: 0,
+  handoff: null,
+};
 try {
   const request = await readRequest();
   status.task_id = request.task_id;

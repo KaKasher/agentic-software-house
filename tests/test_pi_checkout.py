@@ -6,6 +6,10 @@ import sys
 from tempfile import TemporaryDirectory
 from textwrap import dedent
 import unittest
+from unittest.mock import patch
+
+from house.orchestrator import Task
+from house.pi import PiConfig, PiRunner
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +47,10 @@ FAKE_NODE = dedent('''\
     if mode == 'failed':
         emit(type='result', success=False, error='model returned no tool calls')
         sys.exit(0)
+    if mode == 'handoff':
+        reason = 'Repeated read({"path":"pricing.py"}) for 4 turns without progress'
+        emit(type='result', success=False, turns=5, loop_redirects=1, handoff=reason, error=reason)
+        sys.exit(1)
 
     code = {
         'pricing': 'def total(prices):\\n    return sum(prices) + 25\\n',
@@ -55,7 +63,13 @@ FAKE_NODE = dedent('''\
     if task == 'pricing' and request['feedback']:
         code = code.replace('+ 25', '+ (25 if prices else 0)')
     (checkout / f'{task}.py').write_text(code)
-    emit(type='result', success=True)
+    session_file = request.get('session_file')
+    if not session_file and request.get('session_dir'):
+        session_path = Path(request['session_dir']) / f'{task}.jsonl'
+        session_path.write_text('{}\\n', encoding='utf-8')
+        session_file = str(session_path)
+    emit(type='result', success=True, turns=2, session_file=session_file,
+         loop_redirects=0, handoff=None)
 ''')
 
 
@@ -94,6 +108,7 @@ class PiCheckoutTests(unittest.TestCase):
                              ['completed'] * len(calls))
             self.assertEqual([call['task_id'] for call in calls],
                              ['pricing', 'display', 'receipt', 'pricing', 'receipt'])
+            sessions_dir = Path(temp) / 'run' / 'sessions'
             for call in calls:
                 self.assertEqual(Path(call['entrypoint']), ROOT / 'harness/pi/worker.mjs')
                 self.assertEqual(Path(call['checkout']).parent, Path(temp) / 'run')
@@ -101,6 +116,13 @@ class PiCheckoutTests(unittest.TestCase):
                 self.assertEqual(call['model'], 'test-model')
                 self.assertEqual(call['context_window'], 8192)
                 self.assertEqual(call['max_tokens'], 512)
+                self.assertEqual(Path(call['session_dir']), sessions_dir)
+            self.assertTrue(all('session_file' not in calls[i] for i in (0, 1, 2)))
+            self.assertEqual(calls[3]['session_file'], report['attempts'][0]['session_file'])
+            self.assertEqual(calls[4]['session_file'], report['attempts'][2]['session_file'])
+            for attempt in report['attempts']:
+                self.assertEqual(attempt['turns'], 2)
+                self.assertEqual(Path(attempt['session_file']).parent, sessions_dir)
             self.assertEqual(len({call['checkout'] for call in calls}), len(calls))
             self.assertTrue(all(not calls[i]['feedback'] for i in (0, 1, 2, 4)))
             self.assertIn('FAIL: test_pricing', calls[3]['feedback'][0])
@@ -136,6 +158,7 @@ class PiCheckoutTests(unittest.TestCase):
     def test_worker_failure_and_timeout_leave_checkout_unapproved(self):
         for mode, diagnostic in [('nonzero', 'model connection reset'),
                                  ('failed', 'model returned no tool calls'),
+                                 ('handoff', 'Repeated read({"path":"pricing.py"})'),
                                  ('timeout', 'timed out')]:
             with self.subTest(mode=mode), TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -156,9 +179,41 @@ class PiCheckoutTests(unittest.TestCase):
                 stdout_log = Path(attempt['stdout'])
                 entries = [json.loads(line) for line in stdout_log.read_text().splitlines()]
                 self.assertEqual(entries[0]['type'], 'tool_call')
+                if mode == 'handoff':
+                    self.assertEqual(attempt['turns'], 5)
+                    self.assertEqual(attempt['loop_redirects'], 1)
+                    self.assertIn(diagnostic, attempt['handoff'])
                 if mode == 'timeout':
                     stderr_log = Path(attempt['stderr'])
                     self.assertIn('waiting for model', stderr_log.read_text())
+
+    def test_pi_runner_options_and_no_resume(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake_node = root / 'node'
+            fake_node.write_text(f'#!{sys.executable}\n{FAKE_NODE}', encoding='utf-8')
+            fake_node.chmod(0o755)
+            requests = root / 'requests.ndjson'
+            worktree = root / 'worker-1'
+            worktree.mkdir()
+            config = PiConfig('http://127.0.0.1:18765/v1', 'test-model', 8192, 512, 5.0)
+            runner = PiRunner(config, root / 'out', resume=False, max_turns=6)
+            self.assertIsNone(runner.sessions_dir)
+            with patch.dict(os.environ, {
+                'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                'PI_TEST_REQUESTS': str(requests),
+                'PI_TEST_MODE': 'checkout',
+            }):
+                attempt = runner.run(Task('pricing', 'Implement total.'), worktree, [],
+                                     system_prompt='Be concise.')
+            call, = [json.loads(line) for line in requests.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(call['max_turns'], 6)
+            self.assertEqual(call['system_prompt'], 'Be concise.')
+            self.assertNotIn('session_dir', call)
+            self.assertNotIn('session_file', call)
+            self.assertEqual(attempt.status, 'completed')
+            self.assertEqual(attempt.turns, 2)
+            self.assertEqual(runner.sessions, {})
 
 
 if __name__ == '__main__':

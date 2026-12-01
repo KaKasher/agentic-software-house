@@ -38,6 +38,9 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
         raise ValueError('max_rounds and max_workers must be positive')
     if not brief.strip():
         raise ValueError('project description must not be empty')
+    before_phase = getattr(backend, 'before_phase', None)
+    if before_phase is not None:
+        before_phase('plan')
     tasks = list(backend.plan(brief))
     if not tasks:
         raise ValueError('plan must contain at least one task')
@@ -79,10 +82,14 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
     if live_context is not None:
         emit(f'Pi configuration: up to {workers} worker(s), {live_context} tokens per worker')
     resolver = getattr(backend, 'resolve_conflict', None)
+    peer_review = getattr(backend, 'peer_review', None)
     for round_number in range(1, max_rounds + 1):
         emit(f'Round {round_number}: working on {len(pending)} task(s)')
+        round_tasks = [task_id for task_id in order if task_id in pending]
         done = set(order) - pending
         dependency_conflict = None
+        if before_phase is not None:
+            before_phase('work')
         while pending:
             ready = [task_id for task_id in order if task_id in pending and
                      all(dep in done for dep in by_id[task_id].depends_on)]
@@ -132,28 +139,41 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
             pending.difference_update(batch)
             done.update(batch)
 
-        try:
-            if dependency_conflict is not None:
-                raise dependency_conflict
-            emit('Merging worker commits')
-            candidate_commit = workspace.integrate([(task_id, commits[task_id])
-                                                     for task_id in order], resolve=resolver)
-        except GitConflict as conflict:
-            candidate_commit = None
-            findings = [Finding(conflict.task_id,
-                                str(conflict) + '\n' + conflict.diff)]
-            emit(f'Integration conflict in {conflict.task_id}')
-        else:
-            emit('Running acceptance tests')
-            findings = list(backend.check(workspace.candidate))
-            if not findings:
-                emit('Tests passed; reviewing candidate')
-                findings = list(backend.review(brief, workspace.candidate))
-            if not findings:
-                emit('Project approved')
-                return Result(True, 'accepted', round_number, workspace.candidate,
-                              candidate_commit, [])
+        peer_findings = []
+        if dependency_conflict is None and peer_review is not None:
+            emit(f'Running peer review on {len(round_tasks)} task(s)')
+            if before_phase is not None:
+                before_phase('peer_review')
+            peer_findings = list(peer_review(brief, round_tasks, dict(commits)))
+
+        if peer_findings:
+            findings = peer_findings
             emit(f'Found {len(findings)} issue(s)')
+        else:
+            try:
+                if dependency_conflict is not None:
+                    raise dependency_conflict
+                emit('Merging worker commits')
+                candidate_commit = workspace.integrate([(task_id, commits[task_id])
+                                                         for task_id in order], resolve=resolver)
+            except GitConflict as conflict:
+                candidate_commit = None
+                findings = [Finding(conflict.task_id,
+                                    str(conflict) + '\n' + conflict.diff)]
+                emit(f'Integration conflict in {conflict.task_id}')
+            else:
+                emit('Running acceptance tests')
+                findings = list(backend.check(workspace.candidate))
+                if not findings:
+                    emit('Tests passed; reviewing candidate')
+                    if before_phase is not None:
+                        before_phase('review')
+                    findings = list(backend.review(brief, workspace.candidate))
+                if not findings:
+                    emit('Project approved')
+                    return Result(True, 'accepted', round_number, workspace.candidate,
+                                  candidate_commit, [])
+                emit(f'Found {len(findings)} issue(s)')
 
         unknown = [finding.task_id for finding in findings if finding.task_id not in by_id]
         if unknown:

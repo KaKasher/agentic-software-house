@@ -2,7 +2,7 @@
 
 A little software house on one machine. The goal is to simulate a team of colleagues who have their own personalities, talk to each other, and review each other's work.
 
-The checkout demo has two worker backends. The scripted workers let you try the orchestrator with Python and Git alone. The Pi workers use a model served by llama.cpp to read and edit files in their assigned Git worktrees. Both use the same task plan, acceptance tests, and scripted review.
+The CLI supports three backends: `scripted` (Python + Git checkout demo), `pi` (fixed checkout plan with live Pi/`llama.cpp` workers), and `live` (arbitrary project briefs with LLM planning, parallel Pi workers, small-model peer review, LLM final review, merge-conflict resolution, and optional single-GPU `llama-server` handoff).
 
 ## Run the scripted demo
 
@@ -44,7 +44,23 @@ python3 -m house --backend pi
 
 Pi starts a fresh session for each task attempt. It can list, read, edit, and write files in the task's worktree. The orchestrator commits the edits, merges the commits, runs the external acceptance tests, and sends failures back to the relevant tasks. The run directory contains `report.json` and per-attempt logs with model replies, token usage, and file-tool calls under `worker-logs/`.
 
-`--pi-url` and `--pi-model` select the server and the model alias. `--pi-context` is the context size **per server slot** in tokens. Set `--workers` to match the desired number of parallel sessions and provision at least that many slots on the server. For two 32K slots with a separate KV cache per slot, use `-c 65536 -np 2 -no-kvu` and run the CLI with `--workers 2`. Use `python3 -m house --help` for output-token and timeout options.
+`--pi-url` and `--pi-model` select the server and the model alias. `--pi-context` is the context size **per server slot** in tokens. Set `--workers` to match the desired number of parallel sessions and provision at least that many slots on the server. For two 32K slots with a separate KV cache per slot, use `-c 65536 -np 2 -no-kvu` and run the CLI with `--workers 2`. Pi persists sessions per task across rework rounds (`--no-resume` disables this) and detects repeated no-progress loops. Use `python3 -m house --help` for output-token, turn-limit, and timeout options.
+
+## Run arbitrary projects with the full live pipeline
+
+With `--backend live`, the planner model decomposes any brief into a task DAG, Pi workers implement tasks in isolated worktrees, peers review each task diff, external acceptance checks run against the merged candidate, and the final reviewer evaluates the diff, test output, and peer comments (with optional automated conflict resolution).
+
+```sh
+# Against already-running planner (Inkling) and worker (Nanbeige) servers:
+python3 -m house --backend live --brief projects/csv-reconciliation.md \
+  --planner-url http://127.0.0.1:8082 --pi-url http://127.0.0.1:8080
+
+# Or let the CLI launch and swap local llama-server processes across phases on one GPU:
+python3 -m house --backend live --brief projects/csv-reconciliation.md \
+  --check "pytest -q" --manage-servers
+```
+
+Omit `--seed` to start from an empty greenfield repository, or pass `--seed <dir>` to work on an existing project. Use `--no-peer-review`, `--no-resolve-conflicts`, `--no-resume`, or `--no-dspark` to toggle pipeline features.
 
 ## Where things live
 

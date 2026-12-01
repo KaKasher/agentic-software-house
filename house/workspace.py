@@ -1,6 +1,12 @@
+import codecs
+import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
+
+_TRUNCATED = '\n...[truncated]'
+_SKIP_NAMES = frozenset({'.git', '__pycache__'})
 
 
 class GitConflict(Exception):
@@ -33,6 +39,8 @@ class Workspace:
         self.candidate = output / 'candidate'
         self._counter = 0
         self._tasks = {}
+        self._bases = {}
+        self._commits = {}
         self._new_worktree(self.candidate)
 
     @staticmethod
@@ -76,6 +84,7 @@ class Workspace:
         for owner, commit in dependency_commits:
             self._merge(path, owner, commit, resolve)
         self._tasks[task_id] = path
+        self._bases[task_id] = self._git(path, 'rev-parse', 'HEAD').stdout.strip()
         return path
 
     def commit_task(self, task_id) -> str:
@@ -87,7 +96,23 @@ class Workspace:
         elif staged.returncode != 0:
             raise subprocess.CalledProcessError(staged.returncode, staged.args,
                                                 staged.stdout, staged.stderr)
-        return self._git(path, 'rev-parse', 'HEAD').stdout.strip()
+        commit = self._git(path, 'rev-parse', 'HEAD').stdout.strip()
+        self._commits[task_id] = commit
+        return commit
+
+    def task_diff(self, task_id: str, commit: str | None = None, *, max_chars: int = 16000) -> str:
+        target = commit if commit is not None else self._commits[task_id]
+        diff = self._git(self.repo, 'diff', '--no-color', self._bases[task_id], target).stdout
+        return _bound_text(diff, max_chars)
+
+    def task_files(self, task_id: str, commit: str | None = None) -> list[str]:
+        target = commit if commit is not None else self._commits[task_id]
+        result = self._git(self.repo, 'diff', '--name-only', '-z', self._bases[task_id], target)
+        return [path for path in result.stdout.split('\0') if path]
+
+    def candidate_diff(self, *, max_chars: int = 24000) -> str:
+        diff = self._git(self.candidate, 'diff', '--no-color', self.seed, 'HEAD').stdout
+        return _bound_text(diff, max_chars)
 
     def integrate(self, commits: list[tuple[str, str]], resolve=None) -> str:
         self._git(self.repo, 'worktree', 'remove', '--force', str(self.candidate))
@@ -95,3 +120,94 @@ class Workspace:
         for task_id, commit in commits:
             self._merge(self.candidate, task_id, commit, resolve)
         return self._git(self.candidate, 'rev-parse', 'HEAD').stdout.strip()
+
+
+def _bound_text(text: str, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ''
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= len(_TRUNCATED):
+        return text[:max_chars]
+    return text[:max_chars - len(_TRUNCATED)] + _TRUNCATED
+
+
+def _truncate_utf8(text: str, limit: int) -> str:
+    raw = text.encode('utf-8')
+    if len(raw) <= limit:
+        return text
+    if limit <= 0:
+        return ''
+    return raw[:limit].decode('utf-8', errors='ignore')
+
+
+def snapshot_tree(root: Path, *, max_files: int = 40, max_bytes: int = 32000) -> str:
+    root = Path(root)
+    files = []
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.name in _SKIP_NAMES:
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    stack.append(Path(entry.path))
+                elif stat.S_ISREG(info.st_mode):
+                    rel = Path(entry.path).relative_to(root).as_posix()
+                    files.append((rel, Path(entry.path), info.st_size))
+    if not files:
+        return '(empty repository)'
+    files.sort(key=lambda item: item[0])
+
+    marker_len = len(_TRUNCATED.encode('utf-8'))
+    limit = max(0, max_files)
+    parts = []
+    used = 0
+    truncated = len(files) > limit
+    for rel, path, size in files[:limit]:
+        header = f'--- {rel} ---\n'
+        sep = '\n' if parts else ''
+        prefix_bytes = len((sep + header).encode('utf-8'))
+        remaining = max_bytes - used - prefix_bytes
+        if remaining <= 0:
+            truncated = True
+            break
+        read_limit = min(size, max(remaining, 8192))
+        with path.open('rb') as handle:
+            sample = handle.read(read_limit)
+        if b'\x00' in sample:
+            body = f'(binary, {size} bytes)\n'
+            file_truncated = False
+        else:
+            try:
+                decoder = codecs.getincrementaldecoder('utf-8')()
+                text = decoder.decode(sample, final=len(sample) == size)
+            except UnicodeDecodeError:
+                body = f'(binary, {size} bytes)\n'
+                file_truncated = False
+            else:
+                if text and not text.endswith('\n'):
+                    text += '\n'
+                body = text
+                file_truncated = len(sample) < size
+        body_bytes = body.encode('utf-8')
+        if len(body_bytes) > remaining or file_truncated:
+            clipped = _truncate_utf8(body, remaining)
+            parts.append(sep + header + clipped)
+            used += prefix_bytes + len(clipped.encode('utf-8'))
+            truncated = True
+            break
+        parts.append(sep + header + body)
+        used += prefix_bytes + len(body_bytes)
+
+    output = ''.join(parts)
+    if truncated:
+        if max_bytes <= marker_len:
+            return _truncate_utf8(output, max_bytes)
+        return _truncate_utf8(output, max_bytes - marker_len) + _TRUNCATED
+    return output

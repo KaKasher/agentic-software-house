@@ -4,6 +4,7 @@ import signal
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 
 from .demo import CheckoutDemo
 from .orchestrator import WorkerFailure
@@ -29,31 +30,53 @@ class PiAttempt:
     stderr: str
     status: str = 'running'
     error: str | None = None
+    session_file: str | None = None
+    turns: int = 0
+    loop_redirects: int = 0
+    handoff: str | None = None
 
 
-class PiCheckout(CheckoutDemo):
-    def __init__(self, config, output):
-        super().__init__()
+class PiRunner:
+    def __init__(self, config: PiConfig, output: Path, *, resume: bool = True,
+                 max_turns: int | None = None):
+        output = Path(output)
         self.config = config
-        self.context_window = config.context_window
+        self.resume = resume
+        self.max_turns = max_turns
         self.logs = output / 'worker-logs'
-        self.logs.mkdir()
-        self.attempts = {}
+        self.logs.mkdir(parents=True, exist_ok=True)
+        self.sessions_dir = output / 'sessions' if resume else None
+        if self.sessions_dir is not None:
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+        self.attempts: dict[str, PiAttempt] = {}
+        self.sessions: dict[str, str] = {}
+        self._lock = Lock()
 
-    def work(self, task, path, feedback):
+    def run(self, task, path, feedback, *, system_prompt: str | None = None):
+        path = Path(path)
         stdout = self.logs / f'{path.name}.ndjson'
         stderr = self.logs / f'{path.name}.stderr.log'
         attempt = PiAttempt(task.id, str(path), str(stdout), str(stderr))
-        self.attempts[path.name] = attempt
+        with self._lock:
+            self.attempts[path.name] = attempt
+            prior_session = self.sessions.get(task.id) if self.resume else None
         request = {
             'task_id': task.id,
             'description': task.description,
-            'feedback': feedback,
+            'feedback': list(feedback),
             'base_url': self.config.base_url,
             'model': self.config.model,
             'context_window': self.config.context_window,
             'max_tokens': self.config.max_tokens,
         }
+        if self.max_turns is not None:
+            request['max_turns'] = self.max_turns
+        if system_prompt is not None:
+            request['system_prompt'] = system_prompt
+        if self.sessions_dir is not None:
+            request['session_dir'] = str(self.sessions_dir)
+            if prior_session:
+                request['session_file'] = prior_session
         try:
             returncode = self._run_worker(path, request, stdout, stderr)
             try:
@@ -62,8 +85,9 @@ class PiCheckout(CheckoutDemo):
                 if returncode:
                     raise ValueError(f'Pi exited with status {returncode}: {error}') from error
                 raise
-            if not result['success']:
-                raise ValueError(result.get('error') or 'Pi reported failure')
+            self._record_result(attempt, result)
+            if not result['success'] or attempt.handoff:
+                raise ValueError(result.get('error') or attempt.handoff or 'Pi reported failure')
             if returncode:
                 raise ValueError(f'Pi exited with status {returncode}')
         except subprocess.TimeoutExpired:
@@ -72,12 +96,29 @@ class PiCheckout(CheckoutDemo):
             attempt.error = str(error)
         else:
             attempt.status = 'completed'
-            return
+            return attempt
 
         attempt.status = 'failed'
         diagnostic = _stderr_tail(stderr)
         detail = f'{attempt.error}\n{diagnostic}' if diagnostic else attempt.error
         raise WorkerFailure(f'{detail}\nWorker logs: {stdout}, {stderr}')
+
+    def _record_result(self, attempt, result):
+        turns = result.get('turns')
+        if isinstance(turns, int) and not isinstance(turns, bool):
+            attempt.turns = turns
+        redirects = result.get('loop_redirects')
+        if isinstance(redirects, int) and not isinstance(redirects, bool):
+            attempt.loop_redirects = redirects
+        handoff = result.get('handoff')
+        if isinstance(handoff, str) and handoff:
+            attempt.handoff = handoff
+        session_file = result.get('session_file')
+        if isinstance(session_file, str) and session_file:
+            attempt.session_file = session_file
+            if self.resume and result.get('success') and not attempt.handoff:
+                with self._lock:
+                    self.sessions[attempt.task_id] = session_file
 
     def _run_worker(self, path, request, stdout, stderr):
         with stdout.open('wb') as out, stderr.open('wb') as err:
@@ -101,6 +142,20 @@ class PiCheckout(CheckoutDemo):
                     process.wait()
                     raise
                 return process.returncode
+
+
+class PiCheckout(CheckoutDemo):
+    def __init__(self, config, output, *, resume=True, max_turns=None):
+        super().__init__()
+        self.runner = PiRunner(config, output, resume=resume, max_turns=max_turns)
+        self.config = config
+        self.context_window = config.context_window
+        self.logs = self.runner.logs
+        self.attempts = self.runner.attempts
+        self.sessions = self.runner.sessions
+
+    def work(self, task, path, feedback):
+        self.runner.run(task, path, feedback)
 
 
 def _read_result(stdout):

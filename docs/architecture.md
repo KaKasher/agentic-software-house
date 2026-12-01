@@ -20,7 +20,7 @@ Acceptance tests → reviewer
 
 ## What works now
 
-The checkout demo ships with a fixed task plan. Pricing and money formatting can run together. The receipt task starts after both and sees their commits in its worktree. The default backend uses scripted edits. With `--backend pi`, each attempt starts a Pi coding session with a model served by llama.cpp. Pi reads and edits files in the assigned worktree. The orchestrator commits the changes and merges them into a candidate, then runs acceptance tests from outside the worktrees. The scripted reviewer checks the combined result after the tests pass. See the [run instructions](../README.md#run-live-workers-with-pi).
+The checkout demo still supports the fixed task plan under `--backend scripted` and `--backend pi`. With `--backend live`, the full LLM pipeline runs on arbitrary briefs (starting from `--seed` or an empty greenfield repo): Inkling 2 Mini decomposes the brief into a validated task DAG, Pi workers execute tasks in isolated worktrees with session resumption and progress-based loop steering/handoff, small-model peers review each round's task diffs, optional `--check` commands test the merged candidate with failure attribution, and Inkling performs final review (and lazy merge-conflict resolution when needed). See the [run instructions](../README.md#run-arbitrary-projects-with-the-full-live-pipeline).
 
 A failed check or review names the task that should fix it. The orchestrator rebuilds the affected worktrees from the seed and current dependency commits. Independent commits are reused. Each round rebuilds the integration candidate, so an old revision won't be merged alongside its replacement. The demo creates a new output directory and leaves the original example untouched.
 
@@ -40,7 +40,7 @@ Scripted runs simulate a 256K budget across up to four equal-size slots. Live se
 
 Basal used to pick specialist roles for the text-only prototype. Inkling can do the task split and assignment together, so the new runtime has no Basal dependency. MiniCPM5-2B was the old text worker default.
 
-On the 3090, the planned sequence is **Inkling planning → Nanbeige work and peer review → Inkling final review**. Keep the slot layout while tasks are active. Drain requests and stop the worker server before loading Inkling. Live planning, review, model-server handoff, and session resumption are future work. See the [model notes](model-experiments.md).
+On the 3090, `--manage-servers` automates the **Inkling planning → Nanbeige work and peer review → Inkling final review** handoff via `house/servers.py`: keeping the worker slot layout warm across rework rounds and stopping one `llama-server` cleanly before loading the next. See the [model notes](model-experiments.md).
 
 ## Office simulation roadmap
 

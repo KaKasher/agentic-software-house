@@ -10,6 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = 'def total(prices):\n    return sum(prices)\n'
+BUGGY = 'def total(prices):\n    return sum(prices) + 25\n'
 UPDATED = 'def total(prices):\n    return sum(prices) + (25 if prices else 0)\n'
 
 
@@ -24,18 +25,23 @@ class FakeCompletions(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.requests.append(request)
         turn = len(self.server.requests)
-        tools = {
-            1: ('read', {'path': '../outside.txt'}),
-            2: ('read', {'path': 'pricing.py'}),
-            3: ('write', {'path': 'pricing.py', 'content': UPDATED}),
-        }
-        if turn in tools:
-            name, arguments = tools[turn]
+        handler = getattr(self.server, 'handler', None)
+        if handler is not None:
+            reply = handler(turn, request)
+        else:
+            tools = {
+                1: ('tool', 'read', {'path': '../outside.txt'}),
+                2: ('tool', 'read', {'path': 'pricing.py'}),
+                3: ('tool', 'write', {'path': 'pricing.py', 'content': UPDATED}),
+            }
+            reply = tools.get(turn, ('text', 'Implemented the fee for nonempty orders.'))
+        if reply[0] == 'tool':
+            _, name, arguments = reply
             delta = {'tool_calls': [{'index': 0, 'id': f'call_{turn}', 'type': 'function',
                                      'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
             reason = 'tool_calls'
         else:
-            delta = {'content': 'Implemented the fee for nonempty orders.'}
+            delta = {'content': reply[1]}
             reason = 'stop'
         chunks = []
         for data, finish in [({'role': 'assistant'}, None), (delta, None), ({}, reason)]:
@@ -47,6 +53,13 @@ class FakeCompletions(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
         self.wfile.write(sse.encode('utf-8'))
+
+
+def run_worker(worktree, payload):
+    return subprocess.run(
+        ['node', str(ROOT / 'harness/pi/worker.mjs')], cwd=worktree,
+        input=json.dumps(payload), capture_output=True, text=True, timeout=30,
+    )
 
 
 @unittest.skipUnless(os.environ.get('HOUSE_TEST_PI_HTTP') == '1',
@@ -64,16 +77,13 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 (root / 'outside.txt').write_text('outside file contents', encoding='utf-8')
                 path = worktree / 'pricing.py'
                 path.write_text(SEED, encoding='utf-8')
-                proc = subprocess.run(
-                    ['node', str(ROOT / 'harness/pi/worker.mjs')], cwd=worktree,
-                    input=json.dumps({
-                        'task_id': 'pricing',
-                        'description': 'Read pricing.py and add a 25-cent fee to nonempty orders.',
-                        'feedback': ['An empty order must cost zero.'],
-                        'base_url': f'http://127.0.0.1:{server.server_port}/v1',
-                        'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
-                    }), capture_output=True, text=True, timeout=30,
-                )
+                proc = run_worker(worktree, {
+                    'task_id': 'pricing',
+                    'description': 'Read pricing.py and add a 25-cent fee to nonempty orders.',
+                    'feedback': ['An empty order must cost zero.'],
+                    'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual(path.read_text(encoding='utf-8'), UPDATED)
                 self.assertEqual(len(server.requests), 4)
@@ -90,6 +100,131 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 result = json.loads(proc.stdout.splitlines()[-1])
                 self.assertEqual(result['type'], 'result')
                 self.assertTrue(result['success'])
+                self.assertIsNone(result['session_file'])
+                self.assertEqual(result['loop_redirects'], 0)
+                self.assertIsNone(result['handoff'])
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_session_persistence_and_resumption_across_worktrees(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            server.requests = []
+            round1_turns = {
+                1: ('tool', 'read', {'path': 'pricing.py'}),
+                2: ('tool', 'write', {'path': 'pricing.py', 'content': BUGGY}),
+            }
+            server.handler = lambda turn, _req: round1_turns.get(
+                turn, ('text', 'Added the 25-cent fee in round 1.'),
+            )
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                root = Path(temp)
+                sessions_dir = root / 'sessions'
+                worktree1 = root / 'worktree-1'
+                worktree1.mkdir()
+                (worktree1 / 'pricing.py').write_text(SEED, encoding='utf-8')
+                base_payload = {
+                    'task_id': 'pricing',
+                    'description': 'Read pricing.py and add a 25-cent fee to nonempty orders.',
+                    'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                    'session_dir': str(sessions_dir),
+                }
+                proc1 = run_worker(worktree1, {**base_payload, 'feedback': []})
+                self.assertEqual(proc1.returncode, 0, proc1.stdout + proc1.stderr)
+                self.assertEqual((worktree1 / 'pricing.py').read_text(encoding='utf-8'), BUGGY)
+                result1 = json.loads(proc1.stdout.splitlines()[-1])
+                self.assertTrue(result1['success'])
+                self.assertEqual(result1['turns'], 3)
+                session_file = result1['session_file']
+                self.assertIsInstance(session_file, str)
+                self.assertTrue(Path(session_file).is_file())
+                self.assertEqual(Path(session_file).parent.resolve(), sessions_dir.resolve())
+
+                worktree2 = root / 'worktree-2'
+                worktree2.mkdir()
+                (worktree2 / 'pricing.py').write_text(BUGGY, encoding='utf-8')
+                server.requests = []
+                round2_turns = {
+                    1: ('tool', 'edit', {
+                        'path': 'pricing.py',
+                        'edits': [{
+                            'oldText': 'return sum(prices) + 25',
+                            'newText': 'return sum(prices) + (25 if prices else 0)',
+                        }],
+                    }),
+                }
+                server.handler = lambda turn, _req: round2_turns.get(
+                    turn, ('text', 'Fixed empty orders to return 0.'),
+                )
+                proc2 = run_worker(worktree2, {
+                    **base_payload,
+                    'session_file': session_file,
+                    'feedback': ['An empty order must cost zero.'],
+                })
+                self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+                self.assertEqual((worktree2 / 'pricing.py').read_text(encoding='utf-8'), UPDATED)
+                self.assertEqual((worktree1 / 'pricing.py').read_text(encoding='utf-8'), BUGGY)
+                self.assertEqual(len(server.requests), 2)
+                resumed_messages = server.requests[0]['messages']
+                serialized = json.dumps(resumed_messages)
+                self.assertIn('Added the 25-cent fee in round 1.', serialized)
+                self.assertIn('An empty order must cost zero.', serialized)
+                last_user = [m for m in resumed_messages if m['role'] == 'user'][-1]
+                last_user_text = json.dumps(last_user['content'])
+                self.assertIn('refreshed worktree', last_user_text)
+                self.assertIn('An empty order must cost zero.', last_user_text)
+                self.assertNotIn(base_payload['description'], last_user_text)
+                result2 = json.loads(proc2.stdout.splitlines()[-1])
+                self.assertTrue(result2['success'])
+                self.assertEqual(result2['turns'], 2)
+                self.assertEqual(result2['session_file'], session_file)
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_loop_redirect_and_handoff_before_max_turns(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            server.requests = []
+            server.handler = lambda _turn, _req: ('tool', 'read', {'path': 'pricing.py'})
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                root = Path(temp)
+                worktree = root / 'worktree'
+                worktree.mkdir()
+                (worktree / 'pricing.py').write_text(SEED, encoding='utf-8')
+                proc = run_worker(worktree, {
+                    'task_id': 'pricing',
+                    'description': 'Update pricing.py.',
+                    'feedback': [],
+                    'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                    'max_turns': 10, 'loop_redirect_after': 2, 'loop_abort_after': 4,
+                })
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertEqual(len(server.requests), 5)
+                events = [json.loads(line) for line in proc.stdout.splitlines()]
+                redirects = [event for event in events if event['type'] == 'loop_redirect']
+                handoffs = [event for event in events if event['type'] == 'loop_handoff']
+                self.assertEqual(redirects, [{'type': 'loop_redirect', 'turn': 3, 'no_progress_turns': 2}])
+                self.assertEqual(len(handoffs), 1)
+                self.assertEqual(handoffs[0]['turn'], 5)
+                self.assertIn('read', handoffs[0]['reason'])
+                self.assertIn('pricing.py', handoffs[0]['reason'])
+
+                self.assertNotIn('Stop repeating identical tool calls', json.dumps(server.requests[2]['messages']))
+                self.assertIn('Stop repeating identical tool calls', json.dumps(server.requests[3]['messages']))
+
+                result = events[-1]
+                self.assertEqual(result['type'], 'result')
+                self.assertFalse(result['success'])
+                self.assertEqual(result['turns'], 5)
+                self.assertEqual(result['loop_redirects'], 1)
+                self.assertEqual(result['handoff'], handoffs[0]['reason'])
+                self.assertEqual(result['error'], handoffs[0]['reason'])
             finally:
                 server.shutdown()
                 thread.join()
