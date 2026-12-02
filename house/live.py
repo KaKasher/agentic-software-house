@@ -11,6 +11,7 @@ import subprocess
 
 from .events import EventLog
 from .llm import Endpoint, LLMError, chat_json, chat_text
+from .memory import JournalEvent, MemoryJournal, Recollection
 from .office import OfficeMessage, OfficeServer
 from .orchestrator import Finding, Task, WorkerFailure
 from .pi import PiConfig, PiRunner
@@ -64,6 +65,17 @@ CONFLICT_SCHEMA = _obj(
     files={'type': 'array', 'items': _obj(path={'type': 'string'}, content={'type': 'string'})},
     reason={'type': 'string'},
 )
+MEMORY_UPDATE_SCHEMA = _obj(
+    updates={'type': 'array', 'items': _obj(
+        event_ids={'type': 'array', 'items': {'type': 'integer'}},
+        coworker={'type': ['string', 'null']},
+        kind={'type': 'string', 'enum': ['recollection', 'pattern']},
+        status={'type': 'string', 'enum': ['open', 'resolved']},
+        summary={'type': 'string'},
+        technical_delta={'type': 'integer', 'minimum': -1, 'maximum': 1},
+        comfort_delta={'type': 'integer', 'minimum': -1, 'maximum': 1},
+    )},
+)
 
 
 @dataclass(frozen=True)
@@ -79,6 +91,7 @@ class LiveConfig:
     max_workers: int = 1
     personas: bool = True
     office_chat: bool = True
+    memory_reflection: bool = True
 
 
 @dataclass(frozen=True)
@@ -95,12 +108,23 @@ class LiveBackend:
                  roster: Roster | None = None,
                  events: EventLog | None = None,
                  office: OfficeServer | None = None,
+                 memory: MemoryJournal | None = None,
+                 project_name: str | None = None,
+                 run_id: str | None = None,
                  emit=print):
         self.config = config
         self.workspace = workspace
         self.servers = servers
         self.roster = roster if roster is not None else load_roster()
         self.events = events if events is not None else EventLog(workspace.output / 'events.jsonl')
+        self.memory = memory
+        self.project_name = (project_name or '').strip() or workspace.output.name.strip() or 'project'
+        self.run_id = (run_id or '').strip() or workspace.output.name.strip() or 'run'
+        self._msg_journal_ids: dict[int, int] = {}
+        self._peer_journal_ids: dict[str, list[int]] = {}
+        self._plan_journal_id: int | None = None
+        self._final_review_journal_ids: list[int] = []
+        self.memory_updates: list[dict] = []
         self._external_office = office
         self.office: OfficeServer | None = office
         self._office_history: list[OfficeMessage] = []
@@ -171,17 +195,54 @@ class LiveBackend:
                 return self.roster.pick_worker(owner or item.owner, idx)
         return self.roster.pick_worker(owner, 0)
 
+    def _memory_block(self, observer: str, *, collaborators=(), task_text: str = '') -> str:
+        if self.memory is None:
+            return ''
+        return self.memory.build_context(
+            observer, collaborators=collaborators, task_text=task_text, project=self.project_name,
+        )
+
+    def _observe(self, observer: str, event_ids) -> None:
+        if self.memory is None:
+            return
+        valid = [
+            eid for eid in event_ids
+            if isinstance(eid, int) and not isinstance(eid, bool)
+            and (ev := self.memory.events.get(eid)) is not None
+            and observer in ev.audience
+        ]
+        if valid:
+            self.memory.observe(observer, valid, run_id=self.run_id, project=self.project_name)
+
+    def _record_memory(self, event_type: str, audience, *,
+                       observer: str | None = None, **kwargs) -> JournalEvent | None:
+        if self.memory is None:
+            return None
+        ev = self.memory.record_event(
+            run_id=self.run_id, project=self.project_name,
+            event_type=event_type, audience=audience, **kwargs,
+        )
+        if observer is not None:
+            self._observe(observer, [ev.id])
+        return ev
+
     def _on_message_sent(self, msg: OfficeMessage) -> None:
         self.events.record(
             'message_sent', agent_id=msg.author, audience=msg.audience,
             task_id=msg.task_id, round_number=self._round, data=msg.to_dict(),
         )
+        if ev := self._record_memory(
+            'message_sent', msg.audience, observer=msg.author,
+            author=msg.author, task_id=msg.task_id, data=msg.to_dict(),
+        ):
+            self._msg_journal_ids[msg.id] = ev.id
 
     def _on_messages_observed(self, agent_id: str, messages: list[OfficeMessage]) -> None:
         self.events.record(
             'message_observed', agent_id=agent_id, round_number=self._round,
             data={'message_ids': [m.id for m in messages]},
         )
+        self._observe(agent_id, [self._msg_journal_ids[m.id] for m in messages if m.id in self._msg_journal_ids])
 
     def _office_reply(self, recipient_id: str, msg: OfficeMessage,
                       recent: list[OfficeMessage]) -> str | None:
@@ -189,6 +250,13 @@ class LiveBackend:
         brief_excerpt = self._brief[:800] if self._brief else '(not available)'
         history = '\n'.join(f'- {m.author} -> {m.to} ({m.kind}): {m.text}' for m in recent) or '- (none)'
         task_note = f' (task: {msg.task_id})' if msg.task_id else ''
+        user_prompt = (
+            f'Project brief excerpt:\n{brief_excerpt}\n\n'
+            f'Recent messages visible to you:\n{history}\n\n'
+            f'New {msg.kind} from {msg.author}{task_note}:\n{msg.text}'
+        )
+        if mem := self._memory_block(recipient_id, collaborators=[msg.author], task_text=msg.text):
+            user_prompt += f'\n\nPrivate memory:\n{mem}'
         messages = _messages(
             _with_persona(
                 profile,
@@ -196,9 +264,7 @@ class LiveBackend:
                 'Give a direct, practical answer in 1-4 sentences.',
                 self.config.personas,
             ),
-            f'Project brief excerpt:\n{brief_excerpt}\n\n'
-            f'Recent messages visible to you:\n{history}\n\n'
-            f'New {msg.kind} from {msg.author}{task_note}:\n{msg.text}',
+            user_prompt,
         )
         try:
             return chat_text(
@@ -214,6 +280,12 @@ class LiveBackend:
         lead = self.roster.team_lead
         repo = snapshot_tree(self.workspace.candidate)
         check_hint = f'\nAcceptance command: {self.config.check_command}' if self.config.check_command else ''
+        user_prompt = (
+            f'Project brief:\n{brief}{check_hint}\n\n'
+            f'Available workers:\n{self.roster.summary_lines("worker")}\n\nStarting repository:\n{repo}'
+        )
+        if mem := self._memory_block(lead.id, collaborators=[w.id for w in self.roster.workers], task_text=brief):
+            user_prompt += f'\n\nPrivate memory:\n{mem}'
         messages = _messages(
             _with_persona(
                 lead,
@@ -223,8 +295,7 @@ class LiveBackend:
                 'roster for each task, and return JSON matching the schema.',
                 self.config.personas,
             ),
-            f'Project brief:\n{brief}{check_hint}\n\n'
-            f'Available workers:\n{self.roster.summary_lines("worker")}\n\nStarting repository:\n{repo}',
+            user_prompt,
         )
         for attempt in range(2):
             raw = chat_json(self.config.planner, messages, 'project_plan', PLAN_SCHEMA,
@@ -243,17 +314,18 @@ class LiveBackend:
             for idx, task in enumerate(tasks)
         ]
         self.acceptance_criteria = criteria
-        self.events.record(
-            'plan_created', agent_id=lead.id, audience=self.roster.ids(),
-            data={
-                'tasks': [
-                    {'id': t.id, 'description': t.description, 'depends_on': list(t.depends_on),
-                     'context_k': t.context_k, 'owner': t.owner}
-                    for t in self.tasks
-                ],
-                'acceptance_criteria': list(criteria),
-            },
-        )
+        plan_data = {
+            'tasks': [
+                {'id': t.id, 'description': t.description, 'depends_on': list(t.depends_on),
+                 'context_k': t.context_k, 'owner': t.owner}
+                for t in self.tasks
+            ],
+            'acceptance_criteria': list(criteria),
+        }
+        self.events.record('plan_created', agent_id=lead.id, audience=self.roster.ids(), data=plan_data)
+        if ev := self._record_memory('plan_created', self.roster.ids(), observer=lead.id,
+                                     author=lead.id, data=plan_data):
+            self._plan_journal_id = ev.id
         return list(self.tasks)
 
     def work(self, task, path, feedback):
@@ -263,6 +335,19 @@ class LiveBackend:
             self.servers.ensure('worker')
         persona = worker.prompt_text(enabled=self.config.personas)
         system_prompt = f'{persona}\n\n{_PI_TOOL_INSTRUCTION}' if persona else None
+        if self.memory is not None:
+            self._observe(worker.id, [
+                self._plan_journal_id,
+                *self._peer_journal_ids.get(task.id, ()),
+                *self._final_review_journal_ids,
+            ])
+            prereq = set(task.depends_on)
+            collaborators = [
+                *(self._task_worker(t).id for t in self.tasks if t.id in prereq or task.id in t.depends_on),
+                self.roster.team_lead.id,
+            ]
+            if mem := self._memory_block(worker.id, collaborators=collaborators, task_text=task.description):
+                system_prompt = f'{system_prompt or _PI_TOOL_INSTRUCTION}\n\nPrivate memory:\n{mem}'
         office_active = self.office is not None and self.office.url is not None
         office_url = self.office.url if office_active else None
         teammates = [p.id for p in self.roster.profiles if p.id != worker.id] if office_active else None
@@ -282,8 +367,13 @@ class LiveBackend:
                 self.events.record_usage(attempt.usage, phase='work', agent_id=worker.id)
 
     def on_task_committed(self, task_id: str, commit: str) -> None:
-        self.events.record('task_completed', agent_id=self._task_worker(task_id).id,
+        owner_id = self._task_worker(task_id).id
+        self.events.record('task_completed', agent_id=owner_id,
                            task_id=task_id, round_number=self._round, data={'commit': commit})
+        self._record_memory(
+            'task_completed', self.roster.ids(), observer=owner_id,
+            author=owner_id, task_id=task_id, commit=commit,
+        )
 
     def peer_review(self, brief: str, round_tasks: list[str], commits: dict[str, str]) -> list[Finding]:
         if not round_tasks:
@@ -307,6 +397,9 @@ class LiveBackend:
             if not diff.strip():
                 return PeerComment(task_id, False, ['Task produced no file changes.'], reviewer_id=reviewer.id)
             desc = task.description if task is not None else task_id
+            user_prompt = f'Project brief:\n{brief}\n\nTask {task_id}:\n{desc}\n\nDiff:\n{diff}'
+            if mem := self._memory_block(reviewer.id, collaborators=[owner_id] if owner_id else (), task_text=desc):
+                user_prompt += f'\n\nPrivate memory:\n{mem}'
             messages = _messages(
                 _with_persona(
                     reviewer,
@@ -314,7 +407,7 @@ class LiveBackend:
                     'Flag bugs, missing requirements, or edge cases and return JSON matching the schema.',
                     self.config.personas,
                 ),
-                f'Project brief:\n{brief}\n\nTask {task_id}:\n{desc}\n\nDiff:\n{diff}',
+                user_prompt,
             )
             try:
                 data = chat_json(self.config.worker, messages, 'peer_review', PEER_REVIEW_SCHEMA,
@@ -336,33 +429,40 @@ class LiveBackend:
                 audience = tuple(dict.fromkeys(
                     aid for aid in (comment.reviewer_id, owner_id, self.roster.final_reviewer.id) if aid
                 ))
+                peer_data = {'approved': comment.approved, 'comments': list(comment.comments), 'owner_id': owner_id}
                 self.events.record(
                     'peer_reviewed', agent_id=comment.reviewer_id, audience=audience,
-                    task_id=task_id, round_number=self._round,
-                    data={'approved': comment.approved, 'comments': list(comment.comments), 'owner_id': owner_id},
+                    task_id=task_id, round_number=self._round, data=peer_data,
                 )
+                if ev := self._record_memory(
+                    'peer_reviewed', audience, observer=comment.reviewer_id,
+                    author=comment.reviewer_id, task_id=task_id, commit=commits.get(task_id), data=peer_data,
+                ):
+                    self._peer_journal_ids.setdefault(task_id, []).append(ev.id)
         return []
 
     def check(self, path: Path) -> list[Finding]:
         cmd = self.config.check_command
         if not cmd:
-            output = 'No external check command configured.'
-            self.last_check = {'command': None, 'returncode': 0, 'output': output}
-            self.events.record(
-                'check_finished', audience=self.roster.ids(), round_number=self._round,
-                data={'returncode': 0, 'passed': True, 'output': output},
-            )
-            return []
-        if '{candidate}' in cmd:
-            cmd = cmd.replace('{candidate}', shlex.quote(str(path)))
-        returncode, output = _run_check(cmd, path, self.config.check_timeout)
-        bounded = output[:8000]
-        self.last_check = {'command': cmd, 'returncode': returncode, 'output': bounded}
+            returncode, bounded = 0, 'No external check command configured.'
+            self.last_check = {'command': None, 'returncode': 0, 'output': bounded}
+        else:
+            if '{candidate}' in cmd:
+                cmd = cmd.replace('{candidate}', shlex.quote(str(path)))
+            returncode, output = _run_check(cmd, path, self.config.check_timeout)
+            bounded = output[:8000]
+            self.last_check = {'command': cmd, 'returncode': returncode, 'output': bounded}
+        passed = returncode == 0
         self.events.record(
             'check_finished', audience=self.roster.ids(), round_number=self._round,
-            data={'returncode': returncode, 'passed': returncode == 0, 'output': bounded[:1000]},
+            data={'returncode': returncode, 'passed': passed, 'output': bounded[:1000]},
         )
-        if returncode == 0:
+        self._record_memory(
+            'check_finished', self.roster.ids(),
+            evidence={'returncode': returncode, 'passed': passed},
+            data={'returncode': returncode, 'passed': passed, 'output': bounded[:500]},
+        )
+        if passed:
             return []
         return [Finding(task_id, bounded) for task_id in self._attribute_failure(bounded)]
 
@@ -416,6 +516,10 @@ class LiveBackend:
 
     def review(self, brief: str, path: Path) -> list[Finding]:
         reviewer = self.roster.final_reviewer
+        self._observe(reviewer.id, [
+            self._plan_journal_id,
+            *(eid for ids in self._peer_journal_ids.values() for eid in ids),
+        ])
         criteria = '\n'.join(f'- {item}' for item in self.acceptance_criteria) or '- (none)'
         task_lines = '\n'.join(f'- {task.id}: {task.description}' for task in self.tasks)
         check_info = json.dumps(self.last_check, indent=2) if self.last_check else 'Not run.'
@@ -425,6 +529,13 @@ class LiveBackend:
             f'{"; ".join(c.comments) or "no comments"}'
             for t in self.tasks if (c := self.peer_comments.get(t.id)) is not None
         ]
+        user_prompt = (
+            f'Project brief:\n{brief}\n\nAcceptance criteria:\n{criteria}\n\nTasks:\n{task_lines}\n\n'
+            f'Check result:\n{check_info}\n\nPeer review:\n{chr(10).join(peer_lines) or "- (none)"}\n\n'
+            f'Candidate diff:\n{self.workspace.candidate_diff()}'
+        )
+        if mem := self._memory_block(reviewer.id, collaborators=[t.owner for t in self.tasks if t.owner], task_text=brief):
+            user_prompt += f'\n\nPrivate memory:\n{mem}'
         messages = _messages(
             _with_persona(
                 reviewer,
@@ -433,9 +544,7 @@ class LiveBackend:
                 'return actionable findings mapped to task IDs as JSON matching the schema.',
                 self.config.personas,
             ),
-            f'Project brief:\n{brief}\n\nAcceptance criteria:\n{criteria}\n\nTasks:\n{task_lines}\n\n'
-            f'Check result:\n{check_info}\n\nPeer review:\n{chr(10).join(peer_lines) or "- (none)"}\n\n'
-            f'Candidate diff:\n{self.workspace.candidate_diff()}',
+            user_prompt,
         )
         data = chat_json(self.config.planner, messages, 'final_review', FINAL_REVIEW_SCHEMA,
                          on_usage=self._usage('review', reviewer.id))
@@ -459,6 +568,11 @@ class LiveBackend:
             'final_reviewed', agent_id=reviewer.id, audience=self.roster.ids(),
             round_number=self._round, data=entry,
         )
+        if ev := self._record_memory(
+            'final_reviewed', self.roster.ids(), observer=reviewer.id,
+            author=reviewer.id, data=entry,
+        ):
+            self._final_review_journal_ids.append(ev.id)
         return [] if approved else findings
 
     def resolve_conflict(self, task_id: str, directory: Path, paths: list[str]) -> bool:
@@ -521,8 +635,135 @@ class LiveBackend:
             'conflict_resolved', agent_id=lead.id, task_id=task_id,
             round_number=self._round, data=record,
         )
+        self._record_memory(
+            'conflict_resolved', self.roster.ids(), observer=lead.id,
+            author=lead.id, task_id=task_id, data=record,
+        )
         self.emit(f'Resolved conflict in {task_id}')
         return True
+
+    def finalize_memory(self, result) -> list[dict]:
+        if self.memory is None:
+            return []
+        outcome = {'status': result.status, 'success': result.success, 'rounds': result.rounds}
+        run_ev = self._record_memory(
+            'run_finished', self.roster.ids(),
+            commit=result.commit, evidence=outcome, data=outcome,
+        )
+        endpoint = (
+            self.config.worker
+            if self.servers is not None and self.servers.active == 'worker'
+            else self.config.planner
+        )
+        created_summaries: list[dict] = []
+        for profile in self.roster.profiles:
+            owned_peer_ids = [
+                eid
+                for idx, task in enumerate(self.tasks)
+                if self.roster.pick_worker(task.owner, idx).id == profile.id
+                for eid in self._peer_journal_ids.get(task.id, ())
+            ]
+            self._observe(profile.id, [
+                self._plan_journal_id,
+                *self._final_review_journal_ids,
+                run_ev.id,
+                *owned_peer_ids,
+            ])
+            unprocessed = self.memory.unprocessed_events(profile.id, run_id=self.run_id)
+            if not unprocessed:
+                continue
+            created: list[Recollection] = []
+            if self.config.memory_reflection:
+                colleagues = [p.id for p in self.roster.profiles if p.id != profile.id]
+                colleague_set = set(colleagues)
+                event_lines = '\n'.join(_format_memory_event(ev) for ev in unprocessed)
+                messages = _messages(
+                    _with_persona(
+                        profile,
+                        'You are updating your private work memory after a project run. '
+                        'Return concise recollections grounded only in the observed event IDs below as JSON '
+                        'matching the schema. Set coworker to a valid colleague ID or null, status to open '
+                        'or resolved, kind to recollection (or pattern only with repeated evidence), and '
+                        'technical_delta/comfort_delta independently in -1..1 (0 if coworker is null).',
+                        self.config.personas,
+                    ),
+                    f'Project: {self.project_name} (status: {result.status}, rounds: {result.rounds})\n'
+                    f'Colleagues: {", ".join(colleagues) or "(none)"}\n\n'
+                    f'Observed events:\n{event_lines}',
+                )
+                try:
+                    raw = chat_json(
+                        endpoint, messages, 'memory_reflection', MEMORY_UPDATE_SCHEMA,
+                        on_usage=self._usage('memory_reflection', profile.id),
+                    )
+                except LLMError:
+                    raw = None
+                raw_updates = raw.get('updates') if isinstance(raw, dict) and isinstance(raw.get('updates'), list) else []
+                proposed = []
+                for item in raw_updates:
+                    if isinstance(item, dict):
+                        raw_cw = item.get('coworker')
+                        cw = raw_cw.strip() if isinstance(raw_cw, str) else None
+                        proposed.append({**item, 'coworker': cw if cw in colleague_set else None})
+                if proposed:
+                    created = self.memory.apply_updates(
+                        profile.id, proposed, run_id=self.run_id, project=self.project_name,
+                    )
+            if not created:
+                fallback = self.memory.deterministic_updates(
+                    profile.id, run_id=self.run_id, project=self.project_name,
+                )
+                if fallback:
+                    created = self.memory.apply_updates(
+                        profile.id, fallback, run_id=self.run_id, project=self.project_name,
+                    )
+            for rec in created:
+                entry = _recollection_dict(rec)
+                self.memory_updates.append(entry)
+                created_summaries.append(entry)
+        return created_summaries
+
+
+def _recollection_dict(rec: Recollection) -> dict:
+    return {
+        'id': rec.id, 'observer': rec.observer, 'coworker': rec.coworker,
+        'project': rec.project, 'event_ids': list(rec.event_ids),
+        'kind': rec.kind, 'status': rec.status, 'summary': rec.summary,
+        'technical_delta': rec.technical_delta, 'comfort_delta': rec.comfort_delta,
+    }
+
+
+def _format_memory_event(ev: JournalEvent) -> str:
+    data = ev.data or {}
+    who = f' by {ev.author}' if ev.author else ''
+    task = f' ({ev.task_id})' if ev.task_id else ''
+    if ev.event_type == 'message_sent':
+        text = str(data.get('text') or '').replace('\n', ' ').strip()[:160]
+        return f'[#{ev.id}] message_sent {ev.author or "?"} -> {data.get("to") or "?"} ({data.get("kind") or "chat"}){task}: {text}'
+    if ev.event_type == 'peer_reviewed':
+        verdict = 'approved' if data.get('approved') else 'flagged'
+        notes = '; '.join(c.strip() for c in (data.get('comments') or ()) if isinstance(c, str) and c.strip())[:160]
+        owner = f', owner={data["owner_id"]}' if data.get('owner_id') else ''
+        return f'[#{ev.id}] peer_reviewed{who}{task} ({verdict}{owner}){f": {notes}" if notes else ""}'
+    if ev.event_type == 'final_reviewed':
+        verdict = 'accepted' if data.get('accepted') else 'rejected'
+        notes = '; '.join(
+            f"{f.get('task_id') or '?'}: {f['message'].strip()}"
+            for f in (data.get('findings') or ())
+            if isinstance(f, dict) and isinstance(f.get('message'), str) and f['message'].strip()
+        )[:160]
+        return f'[#{ev.id}] final_reviewed{who} ({verdict}){f": {notes}" if notes else ""}'
+    if ev.event_type == 'plan_created':
+        tasks = ', '.join(
+            f"{t.get('id')}:{t.get('owner')}" for t in (data.get('tasks') or ()) if isinstance(t, dict)
+        )[:160]
+        return f'[#{ev.id}] plan_created{who}: {tasks}'
+    if ev.event_type == 'run_finished':
+        return f'[#{ev.id}] run_finished (status={data.get("status")}, success={data.get("success")}, rounds={data.get("rounds")})'
+    if ev.event_type == 'conflict_resolved':
+        paths = ', '.join(str(p) for p in (data.get('paths') or ()))[:120]
+        return f'[#{ev.id}] conflict_resolved{who}{task}: {paths}'
+    return f'[#{ev.id}] {ev.event_type}{who}{task}'
 
 
 def _parse_plan(data: dict) -> tuple[list[Task], list[str]]:

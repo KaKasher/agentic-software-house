@@ -60,7 +60,7 @@ python3 -m house --backend live --brief projects/csv-reconciliation.md \
   --check "pytest -q" --manage-servers
 ```
 
-Omit `--seed` to start from an empty greenfield repository, or pass `--seed <dir>` to work on an existing project. Live runs load the colleague roster from `config/agents.json` (`--roster <file>` to customize), inject personas (`--no-personas` to disable), enable teammate Q&A/messaging via a local office mailbox (`--no-office-chat` to disable), and record structured events to `events.jsonl` plus aggregated token usage in `report.json`. Use `--no-peer-review`, `--no-resolve-conflicts`, `--no-resume`, or `--no-dspark` to toggle other pipeline features.
+Omit `--seed` to start from an empty greenfield repository, or pass `--seed <dir>` to work on an existing project. Live runs load the colleague roster from `config/agents.json` (`--roster <file>` to customize), inject personas (`--no-personas` to disable), enable teammate Q&A/messaging via a local office mailbox (`--no-office-chat` to disable), and record structured events to `events.jsonl` plus aggregated token usage in `report.json`. Pass `--memory` (or `--memory <path>`, default `runs/memory.jsonl`) to persist colleague recollections and coworker relationship history across projects (`--project <name>`, `--no-memory-reflection` for deterministic-only updates), and inspect it with `python3 -m house.memory`. Use `--no-peer-review`, `--no-resolve-conflicts`, `--no-resume`, or `--no-dspark` to toggle other pipeline features.
 
 ### Paired persona comparisons
 

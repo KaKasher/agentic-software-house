@@ -14,6 +14,7 @@ from uuid import uuid4
 from .demo import BRIEF, EXAMPLE, CheckoutDemo
 from .live import LiveBackend, LiveConfig
 from .llm import Endpoint, normalize_base_url
+from .memory import DEFAULT_MEMORY_PATH, MemoryJournal
 from .orchestrator import run_project
 from .pi import PiCheckout, PiConfig
 from .roster import load_roster
@@ -50,6 +51,20 @@ def _load_brief(value: str | None) -> str:
     except OSError:
         pass
     return value.strip()
+
+
+def _resolve_project_name(project_arg: str | None, brief_arg: str | None, output: Path) -> str:
+    if project_arg is not None and project_arg.strip():
+        return project_arg.strip()
+    if brief_arg is None:
+        return 'checkout'
+    try:
+        path = Path(brief_arg)
+        if path.is_file() and path.stem and not path.stem.startswith('.'):
+            return path.stem
+    except OSError:
+        pass
+    return output.name
 
 
 def _local_port(url: str, default: int) -> int:
@@ -131,6 +146,9 @@ def _build_live_report(result, brief: str, workspace: Workspace, backend: LiveBa
     )
     if servers is not None:
         report['server_transitions'] = list(servers.transitions)
+    if backend.memory is not None:
+        report['memory_journal'] = str(backend.memory.path)
+        report['memory_updates'] = list(backend.memory_updates)
     return report
 
 
@@ -208,6 +226,11 @@ def main(argv=None):
     parser.add_argument('--brief', help='Brief text or file path (live backend only)')
     parser.add_argument('--no-personas', action='store_true',
                         help='Disable persona prompts in live mode')
+    parser.add_argument('--memory', nargs='?', const=DEFAULT_MEMORY_PATH, default=None, type=Path,
+                        help=f'Enable persistent memory journal (default: {DEFAULT_MEMORY_PATH})')
+    parser.add_argument('--project', help='Project name stored in memory journal (live backend only)')
+    parser.add_argument('--no-memory-reflection', action='store_true',
+                        help='Use deterministic memory updates instead of LLM reflection (live backend only)')
     _add_live_args(parser)
     args = parser.parse_args(argv)
 
@@ -221,9 +244,15 @@ def main(argv=None):
         for flag, active in (('--brief', args.brief is not None), ('--seed', args.seed is not None),
                              ('--check', args.check is not None), ('--manage-servers', args.manage_servers),
                              ('--roster', args.roster is not None), ('--no-personas', args.no_personas),
-                             ('--no-office-chat', args.no_office_chat)):
+                             ('--no-office-chat', args.no_office_chat),
+                             ('--memory', args.memory is not None), ('--project', args.project is not None),
+                             ('--no-memory-reflection', args.no_memory_reflection)):
             if active:
                 parser.error(f'{flag} is only available with the live backend')
+    if args.project is not None and not args.project.strip():
+        parser.error('--project must not be empty')
+    if args.memory is not None and args.memory.is_dir():
+        parser.error('--memory must be a file path, not a directory')
 
     pi_config = worker_ep = planner_ep = roster = None
     if args.backend in ('pi', 'live'):
@@ -283,6 +312,8 @@ def main(argv=None):
                     dspark=not args.no_dspark, log_dir=workspace.output / 'server-logs', emit=emit,
                 )
 
+            memory = MemoryJournal(args.memory) if args.memory is not None else None
+            project_name = _resolve_project_name(args.project, args.brief, output)
             live_config = LiveConfig(
                 planner=planner_ep, worker=worker_ep, check_command=check_cmd,
                 check_timeout=args.check_timeout, peer_review=not args.no_peer_review,
@@ -290,14 +321,19 @@ def main(argv=None):
                 resume_sessions=not args.no_resume, max_turns=args.pi_max_turns,
                 max_workers=workers, personas=not args.no_personas,
                 office_chat=not args.no_office_chat,
+                memory_reflection=not args.no_memory_reflection,
             )
             backend = stack.enter_context(
-                LiveBackend(live_config, workspace, servers=servers, roster=roster, emit=emit)
+                LiveBackend(
+                    live_config, workspace, servers=servers, roster=roster,
+                    memory=memory, project_name=project_name, run_id=output.name, emit=emit,
+                )
             )
 
         result = run_project(brief, backend, workspace,
                              max_rounds=args.rounds, max_workers=workers, emit=emit)
         if args.backend == 'live':
+            backend.finalize_memory(result)
             _record_run_finished(backend, result)
 
     seconds = round(perf_counter() - started, 3)
