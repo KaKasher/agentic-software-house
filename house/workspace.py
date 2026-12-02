@@ -1,12 +1,14 @@
 import codecs
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
 
 _TRUNCATED = '\n...[truncated]'
 _SKIP_NAMES = frozenset({'.git', '__pycache__'})
+_CACHE_EXCLUDES = '__pycache__/\n*.py[cod]\n.pytest_cache/\n.mypy_cache/\n'
 
 
 class GitConflict(Exception):
@@ -31,16 +33,22 @@ class Workspace:
         shutil.copytree(source, self.repo, symlinks=True,
                         ignore=shutil.ignore_patterns('.git', '__pycache__'))
         self._git(self.repo, 'init', '-q')
+        exclude = self.repo / '.git' / 'info' / 'exclude'
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude.read_text(encoding='utf-8') if exclude.exists() else ''
+        prefix = '' if not existing or existing.endswith('\n') else '\n'
+        exclude.write_text(existing + prefix + _CACHE_EXCLUDES, encoding='utf-8')
         self._git(self.repo, 'config', 'user.name', 'Software House')
         self._git(self.repo, 'config', 'user.email', 'house@localhost')
         self._git(self.repo, 'add', '-A')
         self._git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'Seed')
         self.seed = self._git(self.repo, 'rev-parse', 'HEAD').stdout.strip()
         self.candidate = output / 'candidate'
-        self._counter = 0
-        self._tasks = {}
-        self._bases = {}
-        self._commits = {}
+        self._worktrees = (output / 'worktrees').resolve()
+        self._tasks: dict[str, Path] = {}
+        self._bases: dict[str, str] = {}
+        self._commits: dict[str, str] = {}
+        self._touched_files: dict[str, set[str]] = {}
         self._new_worktree(self.candidate)
 
     @staticmethod
@@ -51,7 +59,35 @@ class Workspace:
                               stderr=subprocess.PIPE, check=check)
 
     def _new_worktree(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
         self._git(self.repo, 'worktree', 'add', '-q', '--detach', str(path), self.seed)
+
+    def _task_path(self, task_id: str) -> Path:
+        base = re.sub(r'[^A-Za-z0-9._-]+', '_', task_id)[:80].strip('._-') or 'task'
+        used = {p.resolve() for p in self._tasks.values()}
+        name = base
+        suffix = 2
+        while True:
+            candidate = (self._worktrees / name).resolve()
+            if candidate.parent != self._worktrees:
+                raise ValueError(f'Unsafe worktree path for task {task_id!r}')
+            if candidate not in used and not candidate.exists():
+                return candidate
+            name = f'{base}-{suffix}'
+            suffix += 1
+
+    def _is_ancestor(self, directory, commit: str) -> bool:
+        result = self._git(directory, 'merge-base', '--is-ancestor', commit, 'HEAD', check=False)
+        if result.returncode == 0:
+            return True
+        if result.returncode == 1:
+            return False
+        raise subprocess.CalledProcessError(result.returncode, result.args,
+                                            result.stdout, result.stderr)
+
+    def _changed_files(self, base: str, target: str) -> list[str]:
+        result = self._git(self.repo, 'diff', '--name-only', '-z', base, target)
+        return [path for path in result.stdout.split('\0') if path]
 
     def _merge(self, directory, task_id, commit, resolve=None):
         result = self._git(directory, 'merge', '--no-edit', '--no-ff', commit, check=False)
@@ -78,11 +114,26 @@ class Workspace:
         raise GitConflict(task_id, paths, diff)
 
     def start_task(self, task_id, dependency_commits, resolve=None):
-        self._counter += 1
-        path = self.output / f'worker-{self._counter}'
-        self._new_worktree(path)
-        for owner, commit in dependency_commits:
-            self._merge(path, owner, commit, resolve)
+        existing = self._tasks.get(task_id)
+        if existing is None:
+            path = self._task_path(task_id)
+            self._new_worktree(path)
+            prev_head = None
+        else:
+            path = existing
+            self._git(path, 'reset', '--hard', '-q', 'HEAD')
+            self._git(path, 'clean', '-fdq')
+            prev_head = self._git(path, 'rev-parse', 'HEAD').stdout.strip()
+        try:
+            for owner, commit in dependency_commits:
+                if not self._is_ancestor(path, commit):
+                    self._merge(path, owner, commit, resolve)
+        except Exception:
+            if existing is None:
+                self._git(self.repo, 'worktree', 'remove', '--force', str(path), check=False)
+            elif prev_head is not None:
+                self._git(path, 'reset', '--hard', '-q', prev_head, check=False)
+            raise
         self._tasks[task_id] = path
         self._bases[task_id] = self._git(path, 'rev-parse', 'HEAD').stdout.strip()
         return path
@@ -98,6 +149,9 @@ class Workspace:
                                                 staged.stdout, staged.stderr)
         commit = self._git(path, 'rev-parse', 'HEAD').stdout.strip()
         self._commits[task_id] = commit
+        self._touched_files.setdefault(task_id, set()).update(
+            self._changed_files(self._bases[task_id], commit)
+        )
         return commit
 
     def task_diff(self, task_id: str, commit: str | None = None, *, max_chars: int = 16000) -> str:
@@ -105,10 +159,19 @@ class Workspace:
         diff = self._git(self.repo, 'diff', '--no-color', self._bases[task_id], target).stdout
         return _bound_text(diff, max_chars)
 
-    def task_files(self, task_id: str, commit: str | None = None) -> list[str]:
+    def task_cumulative_diff(self, task_id: str, commit: str | None = None, *, max_chars: int = 16000) -> str:
+        files = self.task_files(task_id)
+        if not files:
+            return ''
         target = commit if commit is not None else self._commits[task_id]
-        result = self._git(self.repo, 'diff', '--name-only', '-z', self._bases[task_id], target)
-        return [path for path in result.stdout.split('\0') if path]
+        diff = self._git(self.repo, 'diff', '--no-color', self.seed, target, '--', *files).stdout
+        return _bound_text(diff, max_chars)
+
+    def task_files(self, task_id: str, commit: str | None = None) -> list[str]:
+        if commit is None and task_id in self._touched_files:
+            return sorted(self._touched_files[task_id])
+        target = commit if commit is not None else self._commits[task_id]
+        return self._changed_files(self._bases[task_id], target)
 
     def candidate_diff(self, *, max_chars: int = 24000) -> str:
         diff = self._git(self.candidate, 'diff', '--no-color', self.seed, 'HEAD').stdout
@@ -118,7 +181,8 @@ class Workspace:
         self._git(self.repo, 'worktree', 'remove', '--force', str(self.candidate))
         self._new_worktree(self.candidate)
         for task_id, commit in commits:
-            self._merge(self.candidate, task_id, commit, resolve)
+            if not self._is_ancestor(self.candidate, commit):
+                self._merge(self.candidate, task_id, commit, resolve)
         return self._git(self.candidate, 'rev-parse', 'HEAD').stdout.strip()
 
 

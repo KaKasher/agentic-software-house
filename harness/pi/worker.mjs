@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { constants, createReadStream, existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,11 +7,20 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 const DEFAULT_MAX_TURNS = 16;
 const DEFAULT_LOOP_REDIRECT_AFTER = 2;
 const DEFAULT_LOOP_ABORT_AFTER = 4;
+const DEFAULT_EXEC_TIMEOUT_MS = 20_000;
+const EXEC_STREAM_MAX_BYTES = 16 * 1024;
+const EXEC_OUTPUT_MAX_CHARS = 8_000;
 const OFFICE_TIMEOUT_MS = 30_000;
 const SYSTEM_PROMPT = [
   'You are a coding agent completing a task in the current Git worktree.',
   'Use ls to locate files and read to inspect the assigned source files.',
   'Use edit or write to implement the task, then verify your changes with read.',
+  'Hand the task back to the orchestrator by replying with a brief plain-text summary.',
+].join(' ');
+const SYSTEM_PROMPT_WITH_EXEC = [
+  'You are a coding agent completing a task in the current Git worktree.',
+  'Use ls to locate files and read to inspect the assigned source files.',
+  'Use edit or write to implement the task, then verify your changes with read or run_command (to run code or tests).',
   'Hand the task back to the orchestrator by replying with a brief plain-text summary.',
 ].join(' ');
 
@@ -133,13 +143,19 @@ async function readRequest() {
   if (request.max_tokens >= request.context_window) {
     throw new Error('max_tokens must be smaller than context_window');
   }
+  if (request.allow_exec != null && typeof request.allow_exec !== 'boolean') {
+    throw new Error('allow_exec must be a boolean');
+  }
+  const allowExec = request.allow_exec ?? true;
   const maxTurns = request.max_turns ?? DEFAULT_MAX_TURNS;
   const loopRedirectAfter = request.loop_redirect_after ?? DEFAULT_LOOP_REDIRECT_AFTER;
   const loopAbortAfter = request.loop_abort_after ?? DEFAULT_LOOP_ABORT_AFTER;
+  const execTimeoutMs = request.exec_timeout_ms ?? DEFAULT_EXEC_TIMEOUT_MS;
   for (const [field, value] of [
     ['max_turns', maxTurns],
     ['loop_redirect_after', loopRedirectAfter],
     ['loop_abort_after', loopAbortAfter],
+    ['exec_timeout_ms', execTimeoutMs],
   ]) {
     if (!Number.isSafeInteger(value) || value <= 0) {
       throw new Error(`${field} must be a positive integer`);
@@ -154,6 +170,8 @@ async function readRequest() {
     agent_id: request.agent_id?.trim() ?? null,
     office_url: request.office_url != null ? normalizeOfficeUrl(request.office_url) : null,
     teammates: request.teammates ? request.teammates.map((item) => item.trim()) : [],
+    allow_exec: allowExec,
+    exec_timeout_ms: execTimeoutMs,
     max_turns: maxTurns,
     loop_redirect_after: loopRedirectAfter,
     loop_abort_after: loopAbortAfter,
@@ -261,6 +279,142 @@ function worktreeTools(cwd, { createEditTool, createLsTool, createReadTool, crea
       writeFile: writeText,
     } })),
   ];
+}
+
+function captureStream(stream, maxBytes) {
+  const chunks = [];
+  let bytes = 0;
+  let truncated = false;
+  stream.on('data', (chunk) => {
+    if (bytes >= maxBytes) {
+      truncated = true;
+      return;
+    }
+    const remaining = maxBytes - bytes;
+    if (chunk.length > remaining) {
+      chunks.push(chunk.subarray(0, remaining));
+      bytes = maxBytes;
+      truncated = true;
+    } else {
+      chunks.push(chunk);
+      bytes += chunk.length;
+    }
+  });
+  return () => ({ text: Buffer.concat(chunks).toString('utf8'), truncated });
+}
+
+function killProcessGroup(child, isWin) {
+  if (!child.pid) return;
+  try {
+    if (isWin) child.kill('SIGKILL');
+    else process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // Already exited.
+  }
+}
+
+function formatExecOutput(header, out, err) {
+  const sections = [header];
+  const stdout = out.text.trimEnd();
+  const stderr = err.text.trimEnd();
+  if (stdout) sections.push(stderr ? `stdout:\n${stdout}` : stdout);
+  if (stderr) sections.push(`stderr:\n${stderr}`);
+  const text = sections.join('\n');
+  const marker = '\n...[truncated]';
+  const limit = EXEC_OUTPUT_MAX_CHARS - marker.length;
+  if (text.length > EXEC_OUTPUT_MAX_CHARS) {
+    return text.slice(0, limit) + marker;
+  }
+  if (out.truncated || err.truncated) {
+    return (text.length > limit ? text.slice(0, limit) : text) + marker;
+  }
+  return text;
+}
+
+function execTool(cwd, execDir, timeoutMs) {
+  const isWin = process.platform === 'win32';
+  const shell = isWin ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
+  const env = {
+    ...process.env,
+    PYTHONDONTWRITEBYTECODE: '1',
+    PYTHONNOUSERSITE: '1',
+    TMPDIR: execDir,
+    TEMP: execDir,
+    TMP: execDir,
+  };
+  return {
+    name: 'run_command',
+    label: 'run_command',
+    description: 'Run a non-interactive shell command in the current Git worktree to run code or tests.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: {
+          type: 'string',
+          minLength: 1,
+          description: 'Shell command to execute inside the worktree.',
+        },
+      },
+      required: ['command'],
+    },
+    async execute(_id, args, signal) {
+      const command = typeof args?.command === 'string' ? args.command : '';
+      if (!command.trim()) throw new Error('command must be a nonempty string');
+      if (signal?.aborted) throw new Error('Command aborted');
+      const shellArgs = isWin ? ['/d', '/s', '/c', command] : ['-c', command];
+      return new Promise((resolvePromise, rejectPromise) => {
+        const child = spawn(shell, shellArgs, {
+          cwd,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: !isWin,
+        });
+        const readStdout = captureStream(child.stdout, EXEC_STREAM_MAX_BYTES);
+        const readStderr = captureStream(child.stderr, EXEC_STREAM_MAX_BYTES);
+        let settled = false;
+        let timedOut = false;
+        let aborted = false;
+        const cleanup = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        };
+        const onAbort = () => {
+          aborted = true;
+          killProcessGroup(child, isWin);
+        };
+        const timer = setTimeout(() => {
+          timedOut = true;
+          killProcessGroup(child, isWin);
+        }, timeoutMs);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        child.on('error', (error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          rejectPromise(error);
+        });
+        child.on('close', (code, exitSignal) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (aborted && !timedOut) {
+            rejectPromise(new Error('Command aborted'));
+            return;
+          }
+          const header = timedOut
+            ? `Command timed out after ${timeoutMs / 1000}s.`
+            : code != null
+              ? `Exit code: ${code}`
+              : `Exit code: null (signal: ${exitSignal ?? 'unknown'})`;
+          const text = formatExecOutput(header, readStdout(), readStderr());
+          resolvePromise({
+            content: [{ type: 'text', text }],
+            details: { exit_code: timedOut ? null : code, timed_out: timedOut },
+          });
+        });
+      });
+    },
+  };
 }
 
 function formatOfficeMessage(message) {
@@ -378,7 +532,7 @@ async function runTask(request, status) {
       getPrompts: () => ({ prompts: [], diagnostics: [] }),
       getThemes: () => ({ themes: [], diagnostics: [] }),
       getAgentsFiles: () => ({ agentsFiles: [] }),
-      getSystemPrompt: () => request.system_prompt || SYSTEM_PROMPT,
+      getSystemPrompt: () => request.system_prompt || (request.allow_exec ? SYSTEM_PROMPT_WITH_EXEC : SYSTEM_PROMPT),
       getSystemPromptSource: () => undefined,
       getAppendSystemPrompt: () => [],
       getAppendSystemPromptSources: () => [],
@@ -396,8 +550,11 @@ async function runTask(request, status) {
     } else {
       sessionManager = pi.SessionManager.inMemory();
     }
+    const execDir = join(agentDir, 'tmp');
+    if (request.allow_exec) await mkdir(execDir);
     const customTools = [
       ...worktreeTools(cwd, pi),
+      ...(request.allow_exec ? [execTool(cwd, execDir, request.exec_timeout_ms)] : []),
       ...(request.office_url && request.agent_id ? officeTools(request) : []),
     ];
     const { session } = await pi.createAgentSession({

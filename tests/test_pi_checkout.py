@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from house.orchestrator import Task
-from house.pi import PiConfig, PiRunner
+from house.pi import PiCheckout, PiConfig, PiRunner
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,28 +109,37 @@ class PiCheckoutTests(unittest.TestCase):
                              ['completed'] * len(calls))
             self.assertEqual([call['task_id'] for call in calls],
                              ['pricing', 'display', 'receipt', 'pricing', 'receipt'])
-            sessions_dir = Path(temp) / 'run' / 'sessions'
+            sessions_dir = (Path(temp) / 'run' / 'sessions').resolve()
+            worktrees_dir = (Path(temp) / 'run' / 'worktrees').resolve()
             for call in calls:
                 self.assertEqual(Path(call['entrypoint']), ROOT / 'harness/pi/worker.mjs')
-                self.assertEqual(Path(call['checkout']).parent, Path(temp) / 'run')
+                self.assertEqual(Path(call['checkout']).resolve().parent, worktrees_dir)
                 self.assertEqual(call['base_url'], 'http://127.0.0.1:18765/v1')
                 self.assertEqual(call['model'], 'test-model')
                 self.assertEqual(call['context_window'], 8192)
                 self.assertEqual(call['max_tokens'], 512)
-                self.assertEqual(Path(call['session_dir']), sessions_dir)
+                self.assertEqual(Path(call['session_dir']).resolve(), sessions_dir)
             self.assertTrue(all('session_file' not in calls[i] for i in (0, 1, 2)))
             self.assertEqual(calls[3]['session_file'], report['attempts'][0]['session_file'])
             self.assertEqual(calls[4]['session_file'], report['attempts'][2]['session_file'])
             for attempt in report['attempts']:
                 self.assertEqual(attempt['turns'], 2)
-                self.assertEqual(Path(attempt['session_file']).parent, sessions_dir)
-            self.assertEqual(len({call['checkout'] for call in calls}), len(calls))
+                self.assertEqual(Path(attempt['session_file']).resolve().parent, sessions_dir)
+                self.assertTrue(Path(attempt['stdout']).is_file())
+                self.assertTrue(Path(attempt['stderr']).is_file())
+            self.assertEqual(len({call['checkout'] for call in calls[:3]}), 3)
+            self.assertEqual(calls[3]['checkout'], calls[0]['checkout'])
+            self.assertEqual(calls[4]['checkout'], calls[2]['checkout'])
+            self.assertEqual(len({attempt['stdout'] for attempt in report['attempts']}), len(calls))
+            self.assertEqual(len({attempt['stderr'] for attempt in report['attempts']}), len(calls))
             self.assertTrue(all(not calls[i]['feedback'] for i in (0, 1, 2, 4)))
             self.assertIn('FAIL: test_pricing', calls[3]['feedback'][0])
             self.assertIn('25 != 0', calls[3]['feedback'][0])
             self.assertIn('sum(prices) + 25', calls[2]['files_before']['pricing.py'])
+            self.assertIn('sum(prices) + 25', calls[3]['files_before']['pricing.py'])
             self.assertIn('if prices else 0', calls[4]['files_before']['pricing.py'])
             self.assertIn('%.2f', calls[4]['files_before']['display.py'])
+            self.assertIn('"Total: " + money', calls[4]['files_before']['receipt.py'])
 
             events = [event['message'] for event in report['events']]
             self.assertEqual(events.count('Running acceptance tests'), 2)
@@ -215,11 +224,45 @@ class PiCheckoutTests(unittest.TestCase):
             self.assertNotIn('agent_id', call)
             self.assertNotIn('office_url', call)
             self.assertNotIn('teammates', call)
+            self.assertNotIn('allow_exec', call)
+            self.assertNotIn('exec_timeout_ms', call)
             self.assertEqual(attempt.status, 'completed')
             self.assertEqual(attempt.turns, 2)
             self.assertIsNone(attempt.agent_id)
             self.assertEqual(attempt.usage, {'prompt_tokens': 120, 'completion_tokens': 30, 'total_tokens': 150})
             self.assertEqual(runner.sessions, {})
+
+    def test_pi_runner_forwards_exec_options_and_uses_unique_attempt_ids(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake_node = root / 'node'
+            fake_node.write_text(f'#!{sys.executable}\n{FAKE_NODE}', encoding='utf-8')
+            fake_node.chmod(0o755)
+            requests = root / 'requests.ndjson'
+            worktree = root / 'pricing'
+            worktree.mkdir()
+            config = PiConfig('http://127.0.0.1:18765/v1', 'test-model', 8192, 512, 5.0)
+            checkout = PiCheckout(config, root / 'out', resume=False, allow_exec=False, exec_timeout=12.5)
+            runner = checkout.runner
+            with patch.dict(os.environ, {
+                'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                'PI_TEST_REQUESTS': str(requests),
+                'PI_TEST_MODE': 'checkout',
+            }):
+                first = runner.run(Task('pricing', 'Implement total.'), worktree, [])
+                second = runner.run(Task('pricing', 'Implement total.'), worktree, ['Empty order must be 0.'])
+            calls = [json.loads(line) for line in requests.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(len(calls), 2)
+            for call in calls:
+                self.assertIs(call['allow_exec'], False)
+                self.assertEqual(call['exec_timeout_ms'], 12500)
+            self.assertEqual(list(runner.attempts), ['worker-1', 'worker-2'])
+            self.assertNotEqual(first.stdout, second.stdout)
+            self.assertNotEqual(first.stderr, second.stderr)
+            self.assertEqual(Path(first.stdout).name, 'worker-1.ndjson')
+            self.assertEqual(Path(second.stdout).name, 'worker-2.ndjson')
+            self.assertTrue(Path(first.stdout).is_file())
+            self.assertTrue(Path(second.stdout).is_file())
 
     def test_pi_runner_forwards_office_options_and_records_usage(self):
         with TemporaryDirectory() as temp:

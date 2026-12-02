@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
+import time
 import unittest
 
 
@@ -369,3 +370,98 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 office.shutdown()
                 server_thread.join()
                 office_thread.join()
+
+    def test_run_command_executes_in_worktree_times_out_and_respects_allow_exec(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            server.requests = []
+            turns = {
+                1: ('tool', 'run_command', {
+                    'command': 'python3 -c "import pricing; print(pricing.total([100, 250]))"',
+                }),
+                2: ('tool', 'run_command', {
+                    'command': "python3 -c \"assert False, 'bad total'\"",
+                }),
+                3: ('tool', 'run_command', {
+                    'command': 'python3 -c "import os, time; f = open(\'hang.pid\', \'w\'); f.write(str(os.getpid())); f.close(); time.sleep(10)"',
+                }),
+                4: ('tool', 'run_command', {
+                    'command': 'python3 -c "print(\'x\' * 20000)"',
+                }),
+            }
+            server.handler = lambda turn, _req: turns.get(turn, ('text', 'Ran checks in worktree.'))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                worktree = Path(temp) / 'worktree'
+                worktree.mkdir()
+                (worktree / 'pricing.py').write_text(SEED, encoding='utf-8')
+                base_payload = {
+                    'task_id': 'pricing',
+                    'description': 'Verify pricing.py with run_command.',
+                    'feedback': [],
+                    'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                }
+                started = time.monotonic()
+                proc = run_worker(worktree, {**base_payload, 'exec_timeout_ms': 300})
+                elapsed = time.monotonic() - started
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertLess(elapsed, 5.0)
+                self.assertFalse((worktree / '__pycache__').exists())
+
+                self.assertEqual(len(server.requests), 5)
+                tool_names = {tool['function']['name'] for tool in server.requests[0]['tools']}
+                self.assertIn('run_command', tool_names)
+                self.assertIn('run_command', json.dumps(server.requests[0]['messages'][0]))
+
+                ok_msg = server.requests[1]['messages'][-1]
+                self.assertEqual(ok_msg['role'], 'tool')
+                self.assertIn('Exit code: 0', ok_msg['content'])
+                self.assertIn('350', ok_msg['content'])
+
+                fail_msg = server.requests[2]['messages'][-1]
+                self.assertEqual(fail_msg['role'], 'tool')
+                self.assertIn('Exit code: 1', fail_msg['content'])
+                self.assertIn('bad total', fail_msg['content'])
+
+                timeout_msg = server.requests[3]['messages'][-1]
+                self.assertEqual(timeout_msg['role'], 'tool')
+                self.assertIn('Command timed out after 0.3s.', timeout_msg['content'])
+                pid_file = worktree / 'hang.pid'
+                self.assertTrue(pid_file.is_file())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(pid_file.read_text(encoding='utf-8')), 0)
+
+                big_msg = server.requests[4]['messages'][-1]
+                self.assertEqual(big_msg['role'], 'tool')
+                self.assertLessEqual(len(big_msg['content']), 8000)
+                self.assertTrue(big_msg['content'].endswith('\n...[truncated]'))
+
+                events = [json.loads(line) for line in proc.stdout.splitlines()]
+                tool_ends = [e for e in events if e['type'] == 'tool_execution_end']
+                self.assertEqual([e['result']['details'] for e in tool_ends], [
+                    {'exit_code': 0, 'timed_out': False},
+                    {'exit_code': 1, 'timed_out': False},
+                    {'exit_code': None, 'timed_out': True},
+                    {'exit_code': 0, 'timed_out': False},
+                ])
+                self.assertTrue(events[-1]['success'])
+
+                server.requests = []
+                server.handler = lambda _turn, _req: ('text', 'Done without exec.')
+                no_exec = run_worker(worktree, {**base_payload, 'allow_exec': False})
+                self.assertEqual(no_exec.returncode, 0, no_exec.stdout + no_exec.stderr)
+                no_exec_tools = {tool['function']['name'] for tool in server.requests[0]['tools']}
+                self.assertNotIn('run_command', no_exec_tools)
+                self.assertNotIn('run_command', json.dumps(server.requests[0]['messages'][0]))
+
+                bad_exec = run_worker(worktree, {**base_payload, 'allow_exec': 'yes'})
+                self.assertEqual(bad_exec.returncode, 1)
+                self.assertIn('allow_exec', json.loads(bad_exec.stdout.splitlines()[-1])['error'])
+
+                bad_timeout = run_worker(worktree, {**base_payload, 'exec_timeout_ms': 0})
+                self.assertEqual(bad_timeout.returncode, 1)
+                self.assertIn('exec_timeout_ms', json.loads(bad_timeout.stdout.splitlines()[-1])['error'])
+            finally:
+                server.shutdown()
+                thread.join()

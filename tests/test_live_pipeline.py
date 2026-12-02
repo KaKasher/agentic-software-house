@@ -1,4 +1,4 @@
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -16,7 +16,8 @@ from unittest.mock import patch
 from house.__main__ import main as cli_main
 from house.live import LiveBackend, LiveConfig, _parse_plan
 from house.llm import Endpoint
-from house.orchestrator import Finding, Task, run_project
+from house.memory import MemoryJournal
+from house.orchestrator import Finding, Result, Task, run_project
 from house.servers import ServerManager, ServerSpec
 from house.workspace import GitConflict, Workspace
 
@@ -163,6 +164,7 @@ FAKE_NODE_CONFLICT = dedent('''\
     cwd = Path.cwd()
     task_id = req['task_id']
     if req['feedback']:
+        (cwd / 'shared.py').write_text('BASE = 0\\n', encoding='utf-8')
         (cwd / 'right_only.py').write_text('B = 2\\n', encoding='utf-8')
     elif task_id == 'left':
         (cwd / 'shared.py').write_text('A = 1\\n', encoding='utf-8')
@@ -307,6 +309,40 @@ FAKE_NODE_OFFICE = dedent('''\
     }), flush=True)
 ''')
 
+FAKE_NODE_ESCALATE = dedent('''\
+    import json
+    import os
+    from pathlib import Path
+    import sys
+
+    req = json.load(sys.stdin)
+    cwd = Path.cwd()
+    log_path = os.environ.get('LIVE_TEST_WORKER_LOG')
+    if log_path:
+        with Path(log_path).open('a', encoding='utf-8') as log:
+            log.write(json.dumps({**req, '_cwd': str(cwd), '_had_debris': (cwd / 'debris.tmp').exists()}) + '\\n')
+
+    task_id = req['task_id']
+    feedback = ' '.join(req.get('feedback') or []).lower()
+    if task_id == 'stable':
+        (cwd / 'stable.py').write_text('OK = True\\n', encoding='utf-8')
+        ok, err = True, None
+    elif os.environ.get('LIVE_TEST_FAIL_ALWAYS') == '1':
+        ok, err = False, 'Worker stuck in loop'
+    elif req.get('agent_id') == 'zaneta-zaba' or 'clarified' in feedback:
+        (cwd / 'flaky.py').write_text('VAL = 7\\n', encoding='utf-8')
+        ok, err = True, None
+    else:
+        (cwd / 'debris.tmp').write_text('partial\\n', encoding='utf-8')
+        ok, err = False, 'Worker stalled on flaky edge case'
+
+    print(json.dumps({
+        'type': 'result', 'success': ok, 'error': err, 'turns': 1,
+        'session_file': None, 'loop_redirects': 0, 'handoff': None,
+        'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15},
+    }), flush=True)
+''')
+
 
 class LivePipelineTests(unittest.TestCase):
     def test_e2e_cli_greenfield_retry_peer_review_and_final_review(self):
@@ -350,9 +386,17 @@ class LivePipelineTests(unittest.TestCase):
         def worker_handler(req):
             if req['schema'] == 'peer_review':
                 prompt = req['body']['messages'][-1]['content']
-                if 'Task calc:' in prompt and 'a + b + 1' in prompt:
+                if 'Task calc:' in prompt and '+    return a + b + 1' in prompt:
                     return 200, _chat_reply({'approved': False, 'comments': ['Off-by-one in add()']})
                 return 200, _chat_reply({'approved': True, 'comments': ['Looks clean']})
+            if req['schema'] is None:
+                return 200, _text_reply('Good catch, I left + 1 in add() by mistake.')
+            if req['schema'] == 'peer_debate_decision':
+                return 200, _chat_reply({
+                    'reply': 'Thanks for confirming, please remove the + 1.',
+                    'resolved': False,
+                    'finding': 'Off-by-one in add()',
+                })
             return 400, {'error': f"unexpected worker schema {req['schema']}"}
 
         with TemporaryDirectory() as temp, \
@@ -390,16 +434,19 @@ class LivePipelineTests(unittest.TestCase):
             self.assertIn('(empty repository)', plan_calls[0][-1]['content'])
             self.assertIn("unknown task 'nonexistent'", plan_calls[1][-1]['content'])
 
-            # Final reviewer saw test evidence + peer comments on first review, then approved on second
+            # Final reviewer saw test evidence + peer comments + debate summary, then approved on second
             self.assertEqual(len(review_calls), 2)
             first_review_prompt = review_calls[0][-1]['content']
             self.assertIn('ALL CHECKS PASSED', first_review_prompt)
             self.assertIn('Looks clean', first_review_prompt)
             self.assertIn('add returns sum', first_review_prompt)
+            self.assertIn('debate:', first_review_prompt)
+            self.assertIn('Good catch, I left + 1 in add() by mistake.', first_review_prompt)
+            self.assertIn('Thanks for confirming, please remove the + 1.', first_review_prompt)
             self.assertIn('Sum: ', review_calls[1][-1]['content'])
 
-            # Peer review ran across rounds (round 1: calc+formatter, round 2: calc+formatter, round 3: formatter)
-            self.assertEqual(len(worker_reqs), 5)
+            # Peer review + 2-turn debate on Round 1 calc (4) + Round 2 (2) + Round 3 formatter (1) = 7
+            self.assertEqual(len(worker_reqs), 7)
 
             worker_calls = [json.loads(line) for line in worker_log.read_text(encoding='utf-8').splitlines()]
             self.assertEqual([c['task_id'] for c in worker_calls],
@@ -421,6 +468,15 @@ class LivePipelineTests(unittest.TestCase):
             self.assertEqual(report['acceptance_criteria'], ['add returns sum', 'format_sum uses Sum: prefix'])
             self.assertTrue(report['peer_comments']['calc']['approved'])
             self.assertTrue(report['peer_comments']['formatter']['approved'])
+            calc_thread = report['peer_comments']['calc']['thread']
+            self.assertEqual([t['text'] for t in calc_thread], [
+                'Off-by-one in add()',
+                'Good catch, I left + 1 in add() by mistake.',
+                'Thanks for confirming, please remove the + 1.',
+            ])
+            self.assertEqual(len(report['office_messages']), 3)
+            self.assertEqual([m['text'] for m in report['office_messages']], [t['text'] for t in calc_thread])
+            self.assertEqual(report['escalations'], [])
             self.assertEqual(report['last_check']['returncode'], 0)
             self.assertEqual(report['conflicts_resolved'], [])
             self.assertEqual([entry['accepted'] for entry in report['review_history']], [False, True])
@@ -911,6 +967,382 @@ class LivePipelineTests(unittest.TestCase):
             report_off = json.loads((out_off / 'report.json').read_text(encoding='utf-8'))
             self.assertFalse(report_off['personas'])
             self.assertEqual(report_off['office_messages'], [])
+
+    def test_peer_debate_outcomes_and_disable_flag(self):
+        mode = {'kind': 'resolved'}
+        review_prompts = []
+
+        def planner_handler(req):
+            if req['schema'] == 'final_review':
+                review_prompts.append(req['body']['messages'][-1]['content'])
+                return 200, _chat_reply({'accepted': True, 'findings': []})
+            return 400, {'error': f"unexpected planner schema {req['schema']}"}
+
+        def worker_handler(req):
+            if req['schema'] == 'peer_review':
+                return 200, _chat_reply({'approved': False, 'comments': ['Missing None guard in parse()']})
+            if req['schema'] is None:
+                if mode['kind'] == 'error':
+                    return 500, {'error': 'debate failed'}
+                return 200, _text_reply('Callers validate input at the boundary before calling parse().')
+            if req['schema'] == 'peer_debate_decision':
+                if mode['kind'] == 'resolved':
+                    return 200, _chat_reply({
+                        'reply': 'Fair point, boundary check covers it.',
+                        'resolved': True,
+                        'finding': '',
+                    })
+                return 200, _chat_reply({
+                    'reply': 'parse() is public so it still needs a None guard.',
+                    'resolved': False,
+                    'finding': 'Public parse() still needs None guard.',
+                })
+            return 400, {'error': f"unexpected worker schema {req['schema']}"}
+
+        with TemporaryDirectory() as temp, \
+                mock_llm_server(planner_handler) as (planner_url, _), \
+                mock_llm_server(worker_handler) as (worker_url, worker_reqs):
+            root = Path(temp)
+            seed = root / 'seed'
+            seed.mkdir()
+
+            # 1. Reviewer convinced (resolved=True) with office disabled -> flips approved=True,
+            #    records peer_debate_turn in events.jsonl + MemoryJournal, surfaces thread in final review
+            ws1 = Workspace(seed, root / 'run-resolved')
+            wt1 = ws1.start_task('parser', [])
+            (wt1 / 'parser.py').write_text('def parse(x): return x.strip()\n', encoding='utf-8')
+            c1 = ws1.commit_task('parser')
+            mem = MemoryJournal(root / 'mem.jsonl')
+            b1 = LiveBackend(
+                LiveConfig(
+                    planner=Endpoint(planner_url, 'p', timeout=5.0),
+                    worker=Endpoint(worker_url, 'w', timeout=5.0),
+                    office_chat=False,
+                ),
+                ws1, memory=mem, project_name='debate-proj', run_id='r1', emit=lambda _: None,
+            )
+            b1.tasks = [Task('parser', 'Implement parse()', owner='michal-taczka')]
+            b1.peer_review('Parse input', ['parser'], {'parser': c1})
+            pc1 = b1.peer_comments['parser']
+            self.assertTrue(pc1.approved)
+            self.assertEqual(len(pc1.thread), 3)
+            self.assertEqual(pc1.thread[1]['author'], 'michal-taczka')
+            self.assertEqual(pc1.thread[2]['text'], 'Fair point, boundary check covers it.')
+            events1 = [json.loads(line) for line in (ws1.output / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+            debate_events = [e for e in events1 if e['type'] == 'peer_debate_turn']
+            self.assertEqual(len(debate_events), 3)
+            mem_debate = [ev for ev in mem.events.values() if ev.event_type == 'peer_debate_turn']
+            self.assertEqual(len(mem_debate), 3)
+            self.assertIn('tomek-wrobel', mem_debate[0].audience)
+            b1.review('Parse input', ws1.candidate)
+            self.assertIn('Fair point, boundary check covers it.', review_prompts[-1])
+
+            # 2. Reviewer stands firm (resolved=False) -> stays approved=False with refined finding
+            mode['kind'] = 'unresolved'
+            ws2 = Workspace(seed, root / 'run-unresolved')
+            wt2 = ws2.start_task('parser', [])
+            (wt2 / 'parser.py').write_text('def parse(x): return x.strip()\n', encoding='utf-8')
+            c2 = ws2.commit_task('parser')
+            b2 = LiveBackend(
+                LiveConfig(planner=Endpoint(planner_url, 'p', timeout=5.0),
+                           worker=Endpoint(worker_url, 'w', timeout=5.0)),
+                ws2, emit=lambda _: None,
+            )
+            b2.tasks = [Task('parser', 'Implement parse()', owner='michal-taczka')]
+            b2.peer_review('Parse input', ['parser'], {'parser': c2})
+            pc2 = b2.peer_comments['parser']
+            self.assertFalse(pc2.approved)
+            self.assertEqual(pc2.comments, ['Public parse() still needs None guard.'])
+            self.assertEqual(len(pc2.thread), 3)
+
+            # 3. LLMError during debate degrades gracefully to initial critique
+            mode['kind'] = 'error'
+            b2.peer_comments.clear()
+            b2.peer_review('Parse input', ['parser'], {'parser': c2})
+            self.assertFalse(b2.peer_comments['parser'].approved)
+            self.assertEqual(b2.peer_comments['parser'].comments, ['Missing None guard in parse()'])
+
+            # 4. peer_debate=False skips debate calls completely
+            before_count = len(worker_reqs)
+            ws3 = Workspace(seed, root / 'run-no-debate')
+            wt3 = ws3.start_task('parser', [])
+            (wt3 / 'parser.py').write_text('def parse(x): return x.strip()\n', encoding='utf-8')
+            c3 = ws3.commit_task('parser')
+            b3 = LiveBackend(
+                LiveConfig(planner=Endpoint(planner_url, 'p', timeout=5.0),
+                           worker=Endpoint(worker_url, 'w', timeout=5.0),
+                           peer_debate=False),
+                ws3, emit=lambda _: None,
+            )
+            b3.tasks = [Task('parser', 'Implement parse()', owner='michal-taczka')]
+            b3.peer_review('Parse input', ['parser'], {'parser': c3})
+            self.assertEqual(len(worker_reqs) - before_count, 1)
+            self.assertEqual(b3.peer_comments['parser'].thread, [])
+
+    def test_team_lead_escalation_reassign_clarify_cap_and_abort(self):
+        esc_decision = {'payload': None}
+
+        def planner_handler(req):
+            if req['schema'] == 'project_plan':
+                return 200, _chat_reply({
+                    'tasks': [
+                        {'id': 'stable', 'description': 'Write OK = True in stable.py',
+                         'depends_on': [], 'context_k': 32, 'owner': 'jan-pieprzyca'},
+                        {'id': 'flaky', 'description': 'Write VAL = 7 in flaky.py',
+                         'depends_on': [], 'context_k': 32, 'owner': 'michal-taczka'},
+                    ],
+                    'acceptance_criteria': ['stable.OK and flaky.VAL == 7'],
+                })
+            if req['schema'] == 'final_review':
+                return 200, _chat_reply({'accepted': True, 'findings': []})
+            return 400, {'error': f"unexpected planner schema {req['schema']}"}
+
+        def worker_handler(req):
+            if req['schema'] == 'task_escalation':
+                return 200, _chat_reply(esc_decision['payload'])
+            if req['schema'] == 'peer_review':
+                return 200, _chat_reply({'approved': True, 'comments': ['ok']})
+            return 400, {'error': f"unexpected worker schema {req['schema']}"}
+
+        with TemporaryDirectory() as temp, \
+                mock_llm_server(planner_handler) as (planner_url, planner_reqs), \
+                mock_llm_server(worker_handler) as (worker_url, worker_reqs):
+            root = Path(temp)
+            _write_fake_node(root, FAKE_NODE_ESCALATE)
+            seed = root / 'seed'
+            seed.mkdir()
+            check_cmd = f'{sys.executable} -c "import stable, flaky; assert stable.OK and flaky.VAL == 7"'
+
+            # 1. Reassign preserves independent committed task, reuses persistent worktree, posts handoff
+            esc_decision['payload'] = {
+                'action': 'reassign', 'new_owner': 'zaneta-zaba',
+                'message': 'Take over flaky.py and set VAL = 7.',
+            }
+            log1 = root / 'log-reassign.ndjson'
+            ws1 = Workspace(seed, root / 'run-reassign')
+            cfg = LiveConfig(
+                planner=Endpoint(planner_url, 'p', timeout=10.0),
+                worker=Endpoint(worker_url, 'w', timeout=10.0),
+                check_command=check_cmd, max_workers=2,
+            )
+            env1 = {'PATH': str(root) + os.pathsep + os.environ['PATH'], 'LIVE_TEST_WORKER_LOG': str(log1)}
+            with patch.dict(os.environ, env1), LiveBackend(cfg, ws1, emit=lambda _: None) as b1:
+                res1 = run_project('Build stable and flaky', b1, ws1, max_rounds=3, max_workers=2, emit=lambda _: None)
+            self.assertTrue(res1.success)
+            self.assertEqual(res1.rounds, 2)
+            self.assertEqual(len(b1.escalations), 1)
+            self.assertEqual((b1.escalations[0]['action'], b1.escalations[0]['new_owner']), ('reassign', 'zaneta-zaba'))
+            calls1 = [json.loads(line) for line in log1.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual([c['task_id'] for c in calls1].count('stable'), 1)
+            flaky_calls = [c for c in calls1 if c['task_id'] == 'flaky']
+            self.assertEqual([c['agent_id'] for c in flaky_calls], ['michal-taczka', 'zaneta-zaba'])
+            self.assertEqual(flaky_calls[0]['_cwd'], flaky_calls[1]['_cwd'])
+            self.assertFalse(flaky_calls[1]['_had_debris'])
+            self.assertTrue(any(
+                m.kind == 'handoff' and m.author == 'ewa-borsuk' and m.to == 'zaneta-zaba'
+                for m in b1.office_messages
+            ))
+            events1 = [json.loads(line) for line in (ws1.output / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertTrue(any(e['type'] == 'task_escalated' and e['data']['action'] == 'reassign' for e in events1))
+            # Default escalate_with_planner=False must not hit planner endpoint for escalation
+            self.assertFalse(any(r['schema'] == 'task_escalation' for r in planner_reqs))
+
+            # 2. Clarify unblocks the same worker on the next round
+            esc_decision['payload'] = {
+                'action': 'clarify', 'new_owner': None,
+                'message': 'Clarified spec: write VAL = 7 in flaky.py.',
+            }
+            log2 = root / 'log-clarify.ndjson'
+            ws2 = Workspace(seed, root / 'run-clarify')
+            env2 = {'PATH': str(root) + os.pathsep + os.environ['PATH'], 'LIVE_TEST_WORKER_LOG': str(log2)}
+            with patch.dict(os.environ, env2), LiveBackend(cfg, ws2, emit=lambda _: None) as b2:
+                res2 = run_project('Build stable and flaky', b2, ws2, max_rounds=3, max_workers=2, emit=lambda _: None)
+            self.assertTrue(res2.success)
+            self.assertEqual(res2.rounds, 2)
+            flaky2 = [json.loads(line) for line in log2.read_text(encoding='utf-8').splitlines() if '"flaky"' in line]
+            self.assertEqual([c['agent_id'] for c in flaky2], ['michal-taczka', 'michal-taczka'])
+
+            # 3. Max-1 escalation cap: second failure on already-escalated task aborts with worker_failed
+            ws3 = Workspace(seed, root / 'run-cap')
+            env3 = {
+                'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                'LIVE_TEST_FAIL_ALWAYS': '1',
+            }
+            with patch.dict(os.environ, env3), LiveBackend(cfg, ws3, emit=lambda _: None) as b3:
+                res3 = run_project('Build stable and flaky', b3, ws3, max_rounds=3, max_workers=2, emit=lambda _: None)
+            self.assertFalse(res3.success)
+            self.assertEqual((res3.status, res3.rounds), ('worker_failed', 2))
+            self.assertEqual(len(b3.escalations), 1)
+
+            # 4. Abort decision returns worker_failed immediately; env errors skip LLM escalation
+            esc_decision['payload'] = {'action': 'abort', 'new_owner': None, 'message': 'Spec impossible'}
+            ws4 = Workspace(seed, root / 'run-abort')
+            env4 = {'PATH': str(root) + os.pathsep + os.environ['PATH']}
+            with patch.dict(os.environ, env4), LiveBackend(cfg, ws4, emit=lambda _: None) as b4:
+                res4 = run_project('Build stable and flaky', b4, ws4, max_rounds=3, max_workers=2, emit=lambda _: None)
+            self.assertFalse(res4.success)
+            self.assertEqual((res4.status, res4.rounds), ('worker_failed', 1))
+            self.assertEqual(b4.escalations[0]['action'], 'abort')
+
+            before_worker = len(worker_reqs)
+            env_decision = b4.escalate('brief', Task('flaky', 'desc', owner='michal-taczka'),
+                                       'Pi dependency unavailable: missing node_modules', 1)
+            self.assertEqual(env_decision['action'], 'abort')
+            self.assertEqual(len(worker_reqs), before_worker)
+
+    def test_zero_compute_colleague_status_events(self):
+        def planner_handler(req):
+            if req['schema'] == 'project_plan':
+                return 200, _chat_reply(
+                    {
+                        'tasks': [
+                            {'id': 'core', 'description': 'Write core.py',
+                             'depends_on': [], 'context_k': 32, 'owner': 'zaneta-zaba'},
+                            {'id': 'cli', 'description': 'Write cli.py',
+                             'depends_on': ['core'], 'context_k': 32, 'owner': 'michal-taczka'},
+                        ],
+                        'acceptance_criteria': ['core and cli exist'],
+                    },
+                    usage={'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15},
+                )
+            if req['schema'] == 'final_review':
+                return 200, _chat_reply(
+                    {'accepted': True, 'findings': []},
+                    usage={'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15},
+                )
+            return 400, {'error': f"unexpected planner schema {req['schema']}"}
+
+        def worker_handler(req):
+            if req['schema'] == 'peer_review':
+                return 200, _chat_reply(
+                    {'approved': True, 'comments': ['ok']},
+                    usage={'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15},
+                )
+            return 400, {'error': f"unexpected worker schema {req['schema']}"}
+
+        with TemporaryDirectory() as temp, \
+                mock_llm_server(planner_handler) as (planner_url, _), \
+                mock_llm_server(worker_handler) as (worker_url, _):
+            root = Path(temp)
+            _write_fake_node(root, FAKE_NODE_OFFICE)
+            seed = root / 'seed'
+            seed.mkdir()
+            ws = Workspace(seed, root / 'run-status')
+            log_path = root / 'workers.ndjson'
+            cfg = LiveConfig(
+                planner=Endpoint(planner_url, 'p', timeout=10.0),
+                worker=Endpoint(worker_url, 'w', timeout=10.0),
+                office_chat=False, max_workers=2,
+            )
+            env = {'PATH': str(root) + os.pathsep + os.environ['PATH'], 'LIVE_TEST_WORKER_LOG': str(log_path)}
+            with patch.dict(os.environ, env):
+                backend = LiveBackend(cfg, ws, emit=lambda _: None)
+                result = run_project('Build core and cli', backend, ws, max_rounds=2, max_workers=2, emit=lambda _: None)
+            self.assertTrue(result.success)
+
+            events = [json.loads(line) for line in (ws.output / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+            status_snapshots = [e['data']['statuses'] for e in events if e['type'] == 'colleague_status']
+            self.assertEqual(len(status_snapshots), 5)
+            # No consecutive duplicate snapshots
+            for prev, curr in zip(status_snapshots, status_snapshots[1:]):
+                self.assertNotEqual(prev, curr)
+            # 1. plan: Ewa planning, others idle
+            self.assertEqual(status_snapshots[0]['ewa-borsuk'], 'planning')
+            self.assertEqual(status_snapshots[0]['zaneta-zaba'], 'idle')
+            # 2. batch 1 (core running, cli waiting_on_dep)
+            self.assertEqual(status_snapshots[1]['zaneta-zaba'], 'coding')
+            self.assertEqual(status_snapshots[1]['michal-taczka'], 'waiting_on_dep')
+            self.assertEqual(status_snapshots[1]['ewa-borsuk'], 'idle')
+            # 3. batch 2 (cli running)
+            self.assertEqual(status_snapshots[2]['michal-taczka'], 'coding')
+            self.assertEqual(status_snapshots[2]['zaneta-zaba'], 'idle')
+            # 4. peer_review: reviewers reviewing
+            self.assertEqual(status_snapshots[3]['michal-taczka'], 'reviewing')
+            self.assertEqual(status_snapshots[3]['zaneta-zaba'], 'reviewing')
+            # 5. final review: Tomek reviewing
+            self.assertEqual(status_snapshots[4]['tomek-wrobel'], 'reviewing')
+            self.assertEqual(status_snapshots[4]['michal-taczka'], 'idle')
+            # Zero LLM tokens attributed to status tracking
+            self.assertNotIn('colleague_status', backend.events.usage_summary()['by_phase'])
+
+    def test_cli_new_flags_validation_and_forwarding(self):
+        for argv in (
+            ['--backend', 'scripted', '--no-peer-debate'],
+            ['--backend', 'pi', '--no-peer-debate'],
+            ['--backend', 'scripted', '--escalate-with-planner'],
+            ['--backend', 'pi', '--escalate-with-planner'],
+            ['--backend', 'scripted', '--no-worker-exec'],
+        ):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                cli_main(argv)
+            self.assertNotEqual(ctx.exception.code, 0)
+
+        def planner_handler(req):
+            if req['schema'] == 'project_plan':
+                return 200, _chat_reply({
+                    'tasks': [{'id': 'flaky', 'description': 'Write VAL = 7 in flaky.py',
+                               'depends_on': [], 'context_k': 32, 'owner': 'michal-taczka'}],
+                    'acceptance_criteria': ['flaky.VAL == 7'],
+                })
+            if req['schema'] == 'task_escalation':
+                return 200, _chat_reply({
+                    'action': 'clarify', 'new_owner': None, 'message': 'Clarified: write VAL = 7',
+                })
+            if req['schema'] == 'final_review':
+                return 200, _chat_reply({'accepted': True, 'findings': []})
+            return 400, {'error': f"unexpected planner schema {req['schema']}"}
+
+        def worker_handler(req):
+            if req['schema'] == 'peer_review':
+                return 200, _chat_reply({'approved': False, 'comments': ['Minor nit']})
+            return 400, {'error': f"unexpected worker schema {req['schema']}"}
+
+        with TemporaryDirectory() as temp, \
+                mock_llm_server(planner_handler) as (planner_url, planner_reqs), \
+                mock_llm_server(worker_handler) as (worker_url, worker_reqs):
+            root = Path(temp)
+            _write_fake_node(root, FAKE_NODE_ESCALATE)
+            worker_log = root / 'workers.ndjson'
+            output = root / 'run-flags'
+            proc = subprocess.run(
+                [
+                    sys.executable, '-m', 'house', '--backend', 'live',
+                    '--brief', 'Write VAL = 7 in flaky.py',
+                    '--check', f'{sys.executable} -c "import flaky; assert flaky.VAL == 7"',
+                    '--planner-url', planner_url, '--planner-model', 'mock-inkling',
+                    '--pi-url', worker_url, '--pi-model', 'mock-nanbeige',
+                    '--no-peer-debate', '--no-worker-exec', '--escalate-with-planner',
+                    '--rounds', '3', '--out', str(output),
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+                env={
+                    **os.environ,
+                    'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                    'LIVE_TEST_WORKER_LOG': str(worker_log),
+                },
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            calls = [json.loads(line) for line in worker_log.read_text(encoding='utf-8').splitlines()]
+            self.assertTrue(all(call.get('allow_exec') is False for call in calls))
+            self.assertTrue(all('run_command' not in call.get('system_prompt', '') for call in calls))
+            self.assertEqual([r['schema'] for r in worker_reqs], ['peer_review'])
+            self.assertIn('task_escalation', [r['schema'] for r in planner_reqs])
+            report = json.loads((output / 'report.json').read_text(encoding='utf-8'))
+            self.assertEqual(len(report['escalations']), 1)
+            self.assertEqual(report['peer_comments']['flaky']['thread'], [])
+
+            # --no-worker-exec is also accepted by --backend pi and forwarded to PiCheckout
+            with patch('house.__main__.PiCheckout') as mock_pi, \
+                    patch('house.__main__.run_project') as mock_run, \
+                    redirect_stdout(io.StringIO()):
+                mock_pi.return_value.attempts = {}
+                mock_run.return_value = Result(True, 'accepted', 1, root / 'cand', 'abc', [])
+                rc = cli_main([
+                    '--backend', 'pi', '--no-worker-exec',
+                    '--pi-url', worker_url, '--out', str(root / 'pi-no-exec'),
+                ])
+                self.assertEqual(rc, 0)
+                self.assertFalse(mock_pi.call_args.kwargs['allow_exec'])
 
 
 if __name__ == '__main__':

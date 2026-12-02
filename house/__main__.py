@@ -139,6 +139,7 @@ def _build_live_report(result, brief: str, workspace: Workspace, backend: LiveBa
         tasks=[asdict(task) for task in backend.tasks],
         acceptance_criteria=backend.acceptance_criteria,
         peer_comments={tid: asdict(c) for tid, c in backend.peer_comments.items()},
+        escalations=list(backend.escalations),
         last_check=backend.last_check,
         conflicts_resolved=backend.conflicts_resolved,
         review_history=backend.review_history,
@@ -188,6 +189,12 @@ def _add_live_args(parser: argparse.ArgumentParser) -> None:
                         help='Disable teammate office chat')
     parser.add_argument('--no-peer-review', action='store_true',
                         help='Disable worker peer review')
+    parser.add_argument('--no-peer-debate', action='store_true',
+                        help='Disable 2-turn peer-review debate on flagged tasks')
+    parser.add_argument('--no-worker-exec', action='store_true',
+                        help='Disable run_command execution in Pi workers')
+    parser.add_argument('--escalate-with-planner', action='store_true',
+                        help='Use the planner model for team-lead task escalations')
     parser.add_argument('--no-resolve-conflicts', action='store_true',
                         help='Disable LLM merge-conflict resolution')
     parser.add_argument('--no-resume', action='store_true',
@@ -240,11 +247,15 @@ def main(argv=None):
         parser.error('--pi-max-turns must be positive')
     if args.rework and args.backend != 'scripted':
         parser.error('--rework is only available with the scripted backend')
+    if args.no_worker_exec and args.backend == 'scripted':
+        parser.error('--no-worker-exec is only available with the pi or live backend')
     if args.backend != 'live':
         for flag, active in (('--brief', args.brief is not None), ('--seed', args.seed is not None),
                              ('--check', args.check is not None), ('--manage-servers', args.manage_servers),
                              ('--roster', args.roster is not None), ('--no-personas', args.no_personas),
                              ('--no-office-chat', args.no_office_chat),
+                             ('--no-peer-debate', args.no_peer_debate),
+                             ('--escalate-with-planner', args.escalate_with_planner),
                              ('--memory', args.memory is not None), ('--project', args.project is not None),
                              ('--no-memory-reflection', args.no_memory_reflection)):
             if active:
@@ -296,7 +307,8 @@ def main(argv=None):
             backend = CheckoutDemo(args.rework)
         elif args.backend == 'pi':
             backend = PiCheckout(pi_config, workspace.output,
-                                 resume=not args.no_resume, max_turns=args.pi_max_turns)
+                                 resume=not args.no_resume, max_turns=args.pi_max_turns,
+                                 allow_exec=not args.no_worker_exec)
         else:
             if args.check is not None:
                 check_cmd = args.check.strip() or None
@@ -317,11 +329,14 @@ def main(argv=None):
             live_config = LiveConfig(
                 planner=planner_ep, worker=worker_ep, check_command=check_cmd,
                 check_timeout=args.check_timeout, peer_review=not args.no_peer_review,
+                peer_debate=not args.no_peer_debate,
                 resolve_conflicts=not args.no_resolve_conflicts,
                 resume_sessions=not args.no_resume, max_turns=args.pi_max_turns,
                 max_workers=workers, personas=not args.no_personas,
                 office_chat=not args.no_office_chat,
                 memory_reflection=not args.no_memory_reflection,
+                allow_exec=not args.no_worker_exec,
+                escalate_with_planner=args.escalate_with_planner,
             )
             backend = stack.enter_context(
                 LiveBackend(

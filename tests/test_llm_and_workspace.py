@@ -268,6 +268,175 @@ class WorkspaceHelperTests(unittest.TestCase):
             self.assertLessEqual(len(bounded_candidate), 100)
             self.assertTrue(bounded_candidate.endswith('\n...[truncated]'))
 
+    def test_persistent_worktree_preserves_round_one_code_and_sanitizes_paths(self):
+        with TemporaryDirectory() as root:
+            source = Path(root) / 'seed'
+            source.mkdir()
+            (source / 'base.txt').write_text('seed\n', encoding='utf-8')
+            workspace = Workspace(source, Path(root) / 'run')
+
+            p1 = workspace.start_task('pricing', [])
+            self.assertEqual(p1.parent, (workspace.output / 'worktrees').resolve())
+            self.assertEqual(p1.name, 'pricing')
+            (p1 / 'pricing.py').write_text('def total():\n    return 1\n', encoding='utf-8')
+            workspace.commit_task('pricing')
+
+            p2 = workspace.start_task('pricing', [])
+            self.assertEqual(p2, p1)
+            self.assertEqual((p2 / 'pricing.py').read_text(encoding='utf-8'),
+                             'def total():\n    return 1\n')
+            (p2 / 'pricing.py').write_text('def total():\n    return 2\n', encoding='utf-8')
+            c2 = workspace.commit_task('pricing')
+            diff = workspace.task_diff('pricing', c2)
+            self.assertIn('-    return 1', diff)
+            self.assertIn('+    return 2', diff)
+
+            # Colliding and traversal-like task IDs stay isolated under worktrees/
+            paths = [workspace.start_task(tid, []) for tid in ('a/b', 'a:b', '../../escape', '...')]
+            self.assertEqual(len(set(paths)), len(paths))
+            for wt in paths:
+                self.assertEqual(wt.parent, (workspace.output / 'worktrees').resolve())
+
+    def test_dependent_task_merges_updated_dep_without_remerging_unchanged_dep(self):
+        with TemporaryDirectory() as root:
+            source = Path(root) / 'seed'
+            source.mkdir()
+            (source / 'seed.txt').write_text('seed\n', encoding='utf-8')
+            workspace = Workspace(source, Path(root) / 'run')
+
+            # Round 1: two independent deps and one dependent task
+            pa = workspace.start_task('dep_a', [])
+            (pa / 'a.py').write_text('A = 1\n', encoding='utf-8')
+            c_a1 = workspace.commit_task('dep_a')
+
+            pb = workspace.start_task('dep_b', [])
+            (pb / 'b.py').write_text('B = 1\n', encoding='utf-8')
+            c_b1 = workspace.commit_task('dep_b')
+
+            pc1 = workspace.start_task('child', [('dep_a', c_a1), ('dep_b', c_b1)])
+            (pc1 / 'child.py').write_text('C = 1\n', encoding='utf-8')
+            c_child1 = workspace.commit_task('child')
+
+            # Round 2: dep_a changes, dep_b stays at c_b1
+            pa2 = workspace.start_task('dep_a', [])
+            self.assertEqual(pa2, pa)
+            (pa2 / 'a.py').write_text('A = 2\n', encoding='utf-8')
+            c_a2 = workspace.commit_task('dep_a')
+
+            pc2 = workspace.start_task('child', [('dep_a', c_a2), ('dep_b', c_b1)])
+            self.assertEqual(pc2, pc1)
+            self.assertEqual((pc2 / 'child.py').read_text(encoding='utf-8'), 'C = 1\n')
+            self.assertEqual((pc2 / 'a.py').read_text(encoding='utf-8'), 'A = 2\n')
+            self.assertEqual((pc2 / 'b.py').read_text(encoding='utf-8'), 'B = 1\n')
+
+            # Exactly one 3-way merge occurred (c_child1 + c_a2); unchanged c_b1 was skipped
+            parents = workspace._git(pc2, 'rev-list', '--parents', '-n', '1', 'HEAD').stdout.strip().split()[1:]
+            self.assertEqual(parents, [c_child1, c_a2])
+
+            c_child2 = workspace.commit_task('child')
+            # Starting again with no new dependency commits creates zero new merges
+            workspace.start_task('child', [('dep_a', c_a2), ('dep_b', c_b1)])
+            self.assertEqual(workspace._git(pc2, 'rev-parse', 'HEAD').stdout.strip(), c_child2)
+
+            workspace.integrate([('dep_a', c_a2), ('dep_b', c_b1), ('child', c_child2)])
+            self.assertEqual((workspace.candidate / 'a.py').read_text(encoding='utf-8'), 'A = 2\n')
+            self.assertEqual((workspace.candidate / 'b.py').read_text(encoding='utf-8'), 'B = 1\n')
+            self.assertEqual((workspace.candidate / 'child.py').read_text(encoding='utf-8'), 'C = 1\n')
+
+    def test_reused_worktree_cleans_uncommitted_crash_debris(self):
+        with TemporaryDirectory() as root:
+            source = Path(root) / 'seed'
+            source.mkdir()
+            (source / 'seed.txt').write_text('seed\n', encoding='utf-8')
+            workspace = Workspace(source, Path(root) / 'run')
+
+            p1 = workspace.start_task('worker', [])
+            (p1 / 'good.py').write_text('OK = True\n', encoding='utf-8')
+            workspace.commit_task('worker')
+
+            # Simulate crashed attempt with staged edits, deleted tracked file, and untracked files
+            (p1 / 'good.py').write_text('CORRUPTED\n', encoding='utf-8')
+            workspace._git(p1, 'add', 'good.py')
+            (p1 / 'seed.txt').unlink()
+            (p1 / 'crash.tmp').write_text('partial\n', encoding='utf-8')
+            (p1 / 'junk').mkdir()
+            (p1 / 'junk' / 'leftover.txt').write_text('trash\n', encoding='utf-8')
+
+            p2 = workspace.start_task('worker', [])
+            self.assertEqual(p2, p1)
+            self.assertEqual((p2 / 'good.py').read_text(encoding='utf-8'), 'OK = True\n')
+            self.assertEqual((p2 / 'seed.txt').read_text(encoding='utf-8'), 'seed\n')
+            self.assertFalse((p2 / 'crash.tmp').exists())
+            self.assertFalse((p2 / 'junk').exists())
+            self.assertEqual(workspace._git(p2, 'status', '--porcelain').stdout, '')
+
+    def test_task_files_remembers_round_one_files_after_noop_round(self):
+        with TemporaryDirectory() as root:
+            source = Path(root) / 'seed'
+            source.mkdir()
+            (source / 'seed.txt').write_text('seed\n', encoding='utf-8')
+            workspace = Workspace(source, Path(root) / 'run')
+
+            p1 = workspace.start_task('feat', [])
+            (p1 / 'beta.py').write_text('B = 1\n', encoding='utf-8')
+            (p1 / 'alpha.py').write_text('A = 1\n', encoding='utf-8')
+            c1 = workspace.commit_task('feat')
+            self.assertEqual(workspace.task_files('feat'), ['alpha.py', 'beta.py'])
+            self.assertEqual(workspace.task_files('feat', c1), ['alpha.py', 'beta.py'])
+
+            # Round 2 makes no edits
+            workspace.start_task('feat', [])
+            c2 = workspace.commit_task('feat')
+            self.assertEqual(workspace.task_files('feat'), ['alpha.py', 'beta.py'])
+            self.assertEqual(workspace.task_files('feat', c2), [])
+
+            # Round 3 adds one more file; cumulative list unions all rounds
+            p3 = workspace.start_task('feat', [])
+            (p3 / 'gamma.py').write_text('G = 1\n', encoding='utf-8')
+            c3 = workspace.commit_task('feat')
+            self.assertEqual(workspace.task_files('feat'), ['alpha.py', 'beta.py', 'gamma.py'])
+            self.assertEqual(workspace.task_files('feat', c3), ['gamma.py'])
+
+    def test_cache_artifacts_ignored_and_not_committed(self):
+        with TemporaryDirectory() as root:
+            source = Path(root) / 'seed'
+            source.mkdir()
+            (source / 'seed.txt').write_text('seed\n', encoding='utf-8')
+            workspace = Workspace(source, Path(root) / 'run')
+
+            p1 = workspace.start_task('t1', [])
+            (p1 / 'mod1.py').write_text('X = 1\n', encoding='utf-8')
+            (p1 / '__pycache__').mkdir()
+            (p1 / '__pycache__' / 'foo.pyc').write_bytes(b'\x00\x01\x02')
+            (p1 / 'sub' / '__pycache__').mkdir(parents=True)
+            (p1 / 'sub' / '__pycache__' / 'bar.pyo').write_bytes(b'\x03\x04')
+            (p1 / 'extra.pyd').write_bytes(b'\x05')
+            (p1 / '.pytest_cache' / 'v' / 'cache').mkdir(parents=True)
+            (p1 / '.pytest_cache' / 'v' / 'cache' / 'nodeids').write_text('[]\n', encoding='utf-8')
+            (p1 / '.mypy_cache').mkdir()
+            (p1 / '.mypy_cache' / 'meta.json').write_text('{}', encoding='utf-8')
+            c1 = workspace.commit_task('t1')
+
+            self.assertEqual(workspace.task_files('t1'), ['mod1.py'])
+            self.assertEqual(workspace.task_files('t1', c1), ['mod1.py'])
+            committed = workspace._git(workspace.repo, 'ls-tree', '-r', '--name-only', c1).stdout.splitlines()
+            self.assertEqual(sorted(committed), ['mod1.py', 'seed.txt'])
+
+            # Second task generating conflicting cache bytes still integrates cleanly
+            p2 = workspace.start_task('t2', [])
+            (p2 / 'mod2.py').write_text('Y = 2\n', encoding='utf-8')
+            (p2 / '__pycache__').mkdir()
+            (p2 / '__pycache__' / 'foo.pyc').write_bytes(b'\xff\xfe\xfd')
+            (p2 / '.pytest_cache').mkdir()
+            (p2 / '.pytest_cache' / 'README.md').write_text('cache\n', encoding='utf-8')
+            c2 = workspace.commit_task('t2')
+
+            workspace.integrate([('t1', c1), ('t2', c2)])
+            self.assertTrue((workspace.candidate / 'mod1.py').is_file())
+            self.assertTrue((workspace.candidate / 'mod2.py').is_file())
+            self.assertFalse((workspace.candidate / '__pycache__').exists())
+            self.assertFalse((workspace.candidate / '.pytest_cache').exists())
+
     def test_snapshot_tree_empty_and_skipped_only(self):
         with TemporaryDirectory() as root:
             empty = Path(root) / 'empty'

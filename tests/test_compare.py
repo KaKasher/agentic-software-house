@@ -200,7 +200,7 @@ class CompareEndToEndTests(unittest.TestCase):
             worker_reqs.append(req)
             if req['schema'] == 'peer_review':
                 prompt = req['body']['messages'][-1]['content']
-                if 'ANSWER = 41' in prompt:
+                if '+ANSWER = 41' in prompt:
                     return 200, _chat_reply(
                         {'approved': False, 'comments': ['Expected 42, got 41']},
                         usage={'prompt_tokens': 20, 'completion_tokens': 5, 'total_tokens': 25},
@@ -208,6 +208,11 @@ class CompareEndToEndTests(unittest.TestCase):
                 return 200, _chat_reply(
                     {'approved': True, 'comments': ['Looks good']},
                     usage={'prompt_tokens': 20, 'completion_tokens': 5, 'total_tokens': 25},
+                )
+            if req['schema'] == 'peer_debate_decision':
+                return 200, _chat_reply(
+                    {'reply': 'Please update ANSWER to 42.', 'resolved': False, 'finding': 'Expected 42, got 41'},
+                    usage={'prompt_tokens': 15, 'completion_tokens': 5, 'total_tokens': 20},
                 )
             if req['schema'] is None:
                 return 200, _text_reply(
@@ -275,15 +280,15 @@ class CompareEndToEndTests(unittest.TestCase):
             self.assertNotIn('system_prompt', worker_calls[2])
 
             # Verify exact paired metrics in comparison.json
-            # with-personas tokens: plan(60) + work(30*2) + office(20) + peer(25*2) + review(50*2) = 290
+            # with-personas tokens: plan(60) + work(30*2) + office(20) + peer(25*2) + debate(20+20) + review(50*2) = 330
             # without-personas tokens: plan(60) + work(30) + peer(25) + review(50) = 165
             comparison = json.loads((output / 'comparison.json').read_text(encoding='utf-8'))
             self.assertEqual(comparison['with_personas']['runs'], 1)
             self.assertEqual(comparison['with_personas']['accepted'], 1)
             self.assertEqual(comparison['with_personas']['acceptance_rate'], 1.0)
-            self.assertEqual(comparison['with_personas']['total_tokens'], 290)
+            self.assertEqual(comparison['with_personas']['total_tokens'], 330)
             self.assertEqual(comparison['with_personas']['total_rework_attempts'], 1)
-            self.assertEqual(comparison['with_personas']['total_office_messages'], 2)
+            self.assertEqual(comparison['with_personas']['total_office_messages'], 5)
             self.assertEqual(comparison['with_personas']['peer_flagged'], 1)
             self.assertEqual(comparison['with_personas']['peer_influenced'], 1)
 

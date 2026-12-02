@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .workspace import GitConflict
@@ -86,6 +86,9 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
     peer_review = getattr(backend, 'peer_review', None)
     on_round = getattr(backend, 'on_round', None)
     on_task_committed = getattr(backend, 'on_task_committed', None)
+    escalate = getattr(backend, 'escalate', None)
+    on_batch = getattr(backend, 'on_batch', None)
+    escalated: set[str] = set()
     for round_number in range(1, max_rounds + 1):
         if on_round is not None:
             on_round(round_number)
@@ -93,6 +96,7 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
         round_tasks = [task_id for task_id in order if task_id in pending]
         done = set(order) - pending
         dependency_conflict = None
+        escalation_findings = []
         if before_phase is not None:
             before_phase('work')
         while pending:
@@ -124,6 +128,8 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
                 emit(f'Started {task_id}')
             if dependency_conflict is not None:
                 break
+            if on_batch is not None:
+                on_batch(list(batch), [tid for tid in order if tid in pending and tid not in batch])
             failures = []
             with ThreadPoolExecutor(max_workers=len(batch)) as pool:
                 futures = {task_id: pool.submit(backend.work, by_id[task_id],
@@ -136,6 +142,37 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
                         failures.append(Finding(task_id, str(error)))
                         emit(f'Worker failed for {task_id}: {error}')
             if failures:
+                decisions = []
+                if (escalate is not None and round_number < max_rounds
+                        and all(f.task_id not in escalated for f in failures)):
+                    decisions = [
+                        (f, escalate(brief, by_id[f.task_id], f.message, round_number))
+                        for f in failures
+                    ]
+                if decisions and all(
+                    isinstance(d, dict) and d.get('action') in ('clarify', 'reassign')
+                    for _, d in decisions
+                ):
+                    failed_ids = {f.task_id for f in failures}
+                    for task_id in batch:
+                        if task_id not in failed_ids:
+                            commits[task_id] = workspace.commit_task(task_id)
+                            if on_task_committed is not None:
+                                on_task_committed(task_id, commits[task_id])
+                            emit(f'Completed {task_id}')
+                            pending.discard(task_id)
+                            done.add(task_id)
+                    for failure, decision in decisions:
+                        action = decision['action']
+                        new_owner = decision.get('new_owner')
+                        if action == 'reassign' and isinstance(new_owner, str) and new_owner.strip():
+                            by_id[failure.task_id] = replace(by_id[failure.task_id], owner=new_owner.strip())
+                        escalated.add(failure.task_id)
+                        msg = decision.get('message')
+                        text = msg.strip() if isinstance(msg, str) and msg.strip() else failure.message
+                        escalation_findings.append(Finding(failure.task_id, text))
+                        emit(f'Escalated {failure.task_id}: {action}')
+                    break
                 return Result(False, 'worker_failed', round_number, workspace.candidate,
                               candidate_commit, failures)
             for task_id in batch:
@@ -146,41 +183,44 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
             pending.difference_update(batch)
             done.update(batch)
 
-        peer_findings = []
-        if dependency_conflict is None and peer_review is not None:
-            emit(f'Running peer review on {len(round_tasks)} task(s)')
-            if before_phase is not None:
-                before_phase('peer_review')
-            peer_findings = list(peer_review(brief, round_tasks, dict(commits)))
-
-        if peer_findings:
-            findings = peer_findings
-            emit(f'Found {len(findings)} issue(s)')
+        if escalation_findings:
+            findings = escalation_findings
         else:
-            try:
-                if dependency_conflict is not None:
-                    raise dependency_conflict
-                emit('Merging worker commits')
-                candidate_commit = workspace.integrate([(task_id, commits[task_id])
-                                                         for task_id in order], resolve=resolver)
-            except GitConflict as conflict:
-                candidate_commit = None
-                findings = [Finding(conflict.task_id,
-                                    str(conflict) + '\n' + conflict.diff)]
-                emit(f'Integration conflict in {conflict.task_id}')
-            else:
-                emit('Running acceptance tests')
-                findings = list(backend.check(workspace.candidate))
-                if not findings:
-                    emit('Tests passed; reviewing candidate')
-                    if before_phase is not None:
-                        before_phase('review')
-                    findings = list(backend.review(brief, workspace.candidate))
-                if not findings:
-                    emit('Project approved')
-                    return Result(True, 'accepted', round_number, workspace.candidate,
-                                  candidate_commit, [])
+            peer_findings = []
+            if dependency_conflict is None and peer_review is not None:
+                emit(f'Running peer review on {len(round_tasks)} task(s)')
+                if before_phase is not None:
+                    before_phase('peer_review')
+                peer_findings = list(peer_review(brief, round_tasks, dict(commits)))
+
+            if peer_findings:
+                findings = peer_findings
                 emit(f'Found {len(findings)} issue(s)')
+            else:
+                try:
+                    if dependency_conflict is not None:
+                        raise dependency_conflict
+                    emit('Merging worker commits')
+                    candidate_commit = workspace.integrate([(task_id, commits[task_id])
+                                                             for task_id in order], resolve=resolver)
+                except GitConflict as conflict:
+                    candidate_commit = None
+                    findings = [Finding(conflict.task_id,
+                                        str(conflict) + '\n' + conflict.diff)]
+                    emit(f'Integration conflict in {conflict.task_id}')
+                else:
+                    emit('Running acceptance tests')
+                    findings = list(backend.check(workspace.candidate))
+                    if not findings:
+                        emit('Tests passed; reviewing candidate')
+                        if before_phase is not None:
+                            before_phase('review')
+                        findings = list(backend.review(brief, workspace.candidate))
+                    if not findings:
+                        emit('Project approved')
+                        return Result(True, 'accepted', round_number, workspace.candidate,
+                                      candidate_commit, [])
+                    emit(f'Found {len(findings)} issue(s)')
 
         unknown = [finding.task_id for finding in findings if finding.task_id not in by_id]
         if unknown:

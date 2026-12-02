@@ -40,11 +40,14 @@ class PiAttempt:
 
 class PiRunner:
     def __init__(self, config: PiConfig, output: Path, *, resume: bool = True,
-                 max_turns: int | None = None):
+                 max_turns: int | None = None, allow_exec: bool = True,
+                 exec_timeout: float | None = None):
         output = Path(output)
         self.config = config
         self.resume = resume
         self.max_turns = max_turns
+        self.allow_exec = allow_exec
+        self.exec_timeout = exec_timeout
         self.logs = output / 'worker-logs'
         self.logs.mkdir(parents=True, exist_ok=True)
         self.sessions_dir = output / 'sessions' if resume else None
@@ -52,17 +55,20 @@ class PiRunner:
             self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.attempts: dict[str, PiAttempt] = {}
         self.sessions: dict[str, str] = {}
+        self._counter = 0
         self._lock = Lock()
 
     def run(self, task, path, feedback, *, system_prompt: str | None = None,
             agent_id: str | None = None, office_url: str | None = None,
             teammates: list[str] | None = None):
         path = Path(path)
-        stdout = self.logs / f'{path.name}.ndjson'
-        stderr = self.logs / f'{path.name}.stderr.log'
-        attempt = PiAttempt(task.id, str(path), str(stdout), str(stderr), agent_id=agent_id)
         with self._lock:
-            self.attempts[path.name] = attempt
+            self._counter += 1
+            attempt_id = f'worker-{self._counter}'
+            stdout = self.logs / f'{attempt_id}.ndjson'
+            stderr = self.logs / f'{attempt_id}.stderr.log'
+            attempt = PiAttempt(task.id, str(path), str(stdout), str(stderr), agent_id=agent_id)
+            self.attempts[attempt_id] = attempt
             prior_session = self.sessions.get(task.id) if self.resume else None
         request = {
             'task_id': task.id,
@@ -75,6 +81,10 @@ class PiRunner:
         }
         if self.max_turns is not None:
             request['max_turns'] = self.max_turns
+        if not self.allow_exec:
+            request['allow_exec'] = False
+        if self.exec_timeout is not None:
+            request['exec_timeout_ms'] = int(self.exec_timeout * 1000)
         if system_prompt is not None:
             request['system_prompt'] = system_prompt
         if agent_id is not None:
@@ -111,7 +121,9 @@ class PiRunner:
         attempt.status = 'failed'
         diagnostic = _stderr_tail(stderr)
         detail = f'{attempt.error}\n{diagnostic}' if diagnostic else attempt.error
-        raise WorkerFailure(f'{detail}\nWorker logs: {stdout}, {stderr}')
+        failure = WorkerFailure(f'{detail}\nWorker logs: {stdout}, {stderr}')
+        failure.attempt = attempt
+        raise failure
 
     def _record_result(self, attempt, result):
         turns = result.get('turns')
@@ -158,9 +170,11 @@ class PiRunner:
 
 
 class PiCheckout(CheckoutDemo):
-    def __init__(self, config, output, *, resume=True, max_turns=None):
+    def __init__(self, config, output, *, resume=True, max_turns=None,
+                 allow_exec=True, exec_timeout=None):
         super().__init__()
-        self.runner = PiRunner(config, output, resume=resume, max_turns=max_turns)
+        self.runner = PiRunner(config, output, resume=resume, max_turns=max_turns,
+                               allow_exec=allow_exec, exec_timeout=exec_timeout)
         self.config = config
         self.context_window = config.context_window
         self.logs = self.runner.logs

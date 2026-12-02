@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -20,13 +20,19 @@ from .servers import ServerManager
 from .workspace import Workspace, snapshot_tree
 
 _PHASE_TARGET = {
-    'plan': 'planner', 'review': 'planner', 'conflict': 'planner',
+    'plan': 'planner', 'review': 'planner', 'conflict': 'planner', 'escalate': 'planner',
     'work': 'worker', 'peer_review': 'worker',
 }
 _PI_TOOL_INSTRUCTION = (
     'Complete the task in the current Git worktree using ls, read, edit, and write, '
     'verify your changes with read, and reply with a brief plain-text summary.'
 )
+_PI_TOOL_INSTRUCTION_EXEC = (
+    'Complete the task in the current Git worktree using ls, read, edit, and write, '
+    'verify your changes with read or run_command (to run code or tests), '
+    'and reply with a brief plain-text summary.'
+)
+_ENV_FAILURE_MARKERS = ('Pi dependency unavailable', 'No such file or directory', 'Permission denied')
 
 
 def _obj(**properties):
@@ -55,6 +61,12 @@ PLAN_SCHEMA = _obj(
     acceptance_criteria=_STR_LIST,
 )
 PEER_REVIEW_SCHEMA = _obj(approved={'type': 'boolean'}, comments=_STR_LIST)
+PEER_DEBATE_SCHEMA = _obj(reply={'type': 'string'}, resolved={'type': 'boolean'}, finding={'type': 'string'})
+ESCALATE_SCHEMA = _obj(
+    action={'type': 'string', 'enum': ['clarify', 'reassign', 'abort']},
+    new_owner={'type': ['string', 'null']},
+    message={'type': 'string'},
+)
 ATTRIBUTE_SCHEMA = _obj(task_ids=_STR_LIST)
 FINAL_REVIEW_SCHEMA = _obj(
     accepted={'type': 'boolean'},
@@ -92,6 +104,10 @@ class LiveConfig:
     personas: bool = True
     office_chat: bool = True
     memory_reflection: bool = True
+    allow_exec: bool = True
+    exec_timeout: float | None = None
+    peer_debate: bool = True
+    escalate_with_planner: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,6 +116,7 @@ class PeerComment:
     approved: bool
     comments: list[str]
     reviewer_id: str | None = None
+    thread: list[dict] = field(default_factory=list)
 
 
 class LiveBackend:
@@ -122,12 +139,14 @@ class LiveBackend:
         self.run_id = (run_id or '').strip() or workspace.output.name.strip() or 'run'
         self._msg_journal_ids: dict[int, int] = {}
         self._peer_journal_ids: dict[str, list[int]] = {}
+        self._escalation_journal_ids: dict[str, list[int]] = {}
         self._plan_journal_id: int | None = None
         self._final_review_journal_ids: list[int] = []
         self.memory_updates: list[dict] = []
         self._external_office = office
         self.office: OfficeServer | None = office
         self._office_history: list[OfficeMessage] = []
+        self._last_statuses: dict[str, str] | None = None
         self._round: int | None = None
         self._brief: str = ''
         self.emit = emit
@@ -136,12 +155,14 @@ class LiveBackend:
         self.runner = PiRunner(
             PiConfig(w.base_url, w.model, w.context_window, w.max_tokens, w.timeout),
             workspace.output, resume=config.resume_sessions, max_turns=config.max_turns,
+            allow_exec=config.allow_exec, exec_timeout=config.exec_timeout,
         )
         self.attempts = self.runner.attempts
         self.sessions = self.runner.sessions
         self.tasks: list[Task] = []
         self.acceptance_criteria: list[str] = []
         self.peer_comments: dict[str, PeerComment] = {}
+        self.escalations: list[dict] = []
         self.last_check: dict | None = None
         self.conflicts_resolved: list[dict] = []
         self.review_history: list[dict] = []
@@ -179,6 +200,19 @@ class LiveBackend:
 
     def on_round(self, round_number: int) -> None:
         self._round = round_number
+
+    def _set_statuses(self, active: dict[str, str]) -> None:
+        statuses = {p.id: active.get(p.id, 'idle') for p in self.roster.profiles}
+        if statuses == self._last_statuses:
+            return
+        self._last_statuses = statuses
+        self.events.record('colleague_status', round_number=self._round, data={'statuses': dict(statuses)})
+
+    def on_batch(self, batch: list[str], remaining: list[str]) -> None:
+        active = {self._task_worker(tid).id: 'waiting_on_dep' for tid in remaining}
+        for tid in batch:
+            active[self._task_worker(tid).id] = 'coding'
+        self._set_statuses(active)
 
     def before_phase(self, phase: str) -> None:
         self.events.record('phase_changed', round_number=self._round, data={'phase': phase})
@@ -278,6 +312,7 @@ class LiveBackend:
     def plan(self, brief: str) -> list[Task]:
         self._brief = brief
         lead = self.roster.team_lead
+        self._set_statuses({lead.id: 'planning'})
         repo = snapshot_tree(self.workspace.candidate)
         check_hint = f'\nAcceptance command: {self.config.check_command}' if self.config.check_command else ''
         user_prompt = (
@@ -333,12 +368,14 @@ class LiveBackend:
         self.events.record('task_started', agent_id=worker.id, task_id=task.id, round_number=self._round)
         if self.servers is not None:
             self.servers.ensure('worker')
+        tool_instruction = _PI_TOOL_INSTRUCTION_EXEC if self.config.allow_exec else _PI_TOOL_INSTRUCTION
         persona = worker.prompt_text(enabled=self.config.personas)
-        system_prompt = f'{persona}\n\n{_PI_TOOL_INSTRUCTION}' if persona else None
+        system_prompt = f'{persona}\n\n{tool_instruction}' if persona else None
         if self.memory is not None:
             self._observe(worker.id, [
                 self._plan_journal_id,
                 *self._peer_journal_ids.get(task.id, ()),
+                *self._escalation_journal_ids.get(task.id, ()),
                 *self._final_review_journal_ids,
             ])
             prereq = set(task.depends_on)
@@ -347,24 +384,123 @@ class LiveBackend:
                 self.roster.team_lead.id,
             ]
             if mem := self._memory_block(worker.id, collaborators=collaborators, task_text=task.description):
-                system_prompt = f'{system_prompt or _PI_TOOL_INSTRUCTION}\n\nPrivate memory:\n{mem}'
+                system_prompt = f'{system_prompt or tool_instruction}\n\nPrivate memory:\n{mem}'
         office_active = self.office is not None and self.office.url is not None
         office_url = self.office.url if office_active else None
         teammates = [p.id for p in self.roster.profiles if p.id != worker.id] if office_active else None
+        attempt = None
         try:
             with self.office.busy(worker.id) if office_active else nullcontext():
-                self.runner.run(
+                attempt = self.runner.run(
                     task, path, feedback, system_prompt=system_prompt,
                     agent_id=worker.id, office_url=office_url, teammates=teammates,
                 )
         except WorkerFailure as error:
+            attempt = getattr(error, 'attempt', None)
             self.events.record('task_failed', agent_id=worker.id, task_id=task.id,
                                round_number=self._round, data={'error': str(error)[:1000]})
             raise
         finally:
-            attempt = self.runner.attempts.get(Path(path).name)
             if attempt is not None and attempt.usage:
                 self.events.record_usage(attempt.usage, phase='work', agent_id=worker.id)
+
+    def escalate(self, brief: str, task: Task, error_msg: str, round_number: int) -> dict:
+        if any(marker in error_msg for marker in _ENV_FAILURE_MARKERS):
+            return {'action': 'abort', 'message': error_msg, 'new_owner': None}
+        lead = self.roster.team_lead
+        current_owner = self._task_worker(task).id
+        if self.config.escalate_with_planner:
+            self.before_phase('escalate')
+            endpoint = self.config.planner
+        else:
+            endpoint = (
+                self.config.planner
+                if self.servers is not None and self.servers.active == 'planner'
+                else self.config.worker
+            )
+        other_workers = [w for w in self.roster.workers if w.id != current_owner]
+        other_lines = '\n'.join(
+            f'- {w.id} ({w.name}): {", ".join(w.specialties)}' if w.specialties else f'- {w.id} ({w.name})'
+            for w in other_workers
+        ) or '- (none)'
+        user_prompt = (
+            f'Project brief:\n{brief}\n\n'
+            f'Round: {round_number}\n'
+            f'Task {task.id}: {task.description}\n'
+            f'Current owner: {current_owner}\n\n'
+            f'Other available workers:\n{other_lines}\n\n'
+            f'Worker failure:\n{error_msg[:3000]}'
+        )
+        if mem := self._memory_block(lead.id, collaborators=[w.id for w in self.roster.workers],
+                                     task_text=task.description):
+            user_prompt += f'\n\nPrivate memory:\n{mem}'
+        messages = _messages(
+            _with_persona(
+                lead,
+                'A coding worker stalled or failed on a task. Decide whether to clarify the task '
+                'for the current owner ("clarify"), reassign it to another available worker ("reassign"), '
+                'or stop the run ("abort") if recovery is impossible. Return JSON matching the schema.',
+                self.config.personas,
+            ),
+            user_prompt,
+        )
+        try:
+            data = chat_json(endpoint, messages, 'task_escalation', ESCALATE_SCHEMA,
+                             on_usage=self._usage('escalate', lead.id))
+        except LLMError:
+            return {'action': 'abort', 'message': error_msg, 'new_owner': None}
+
+        action = data.get('action') if data.get('action') in ('clarify', 'reassign', 'abort') else 'abort'
+        raw_msg = data.get('message')
+        message = raw_msg.strip() if isinstance(raw_msg, str) else ''
+        new_owner: str | None = None
+        if action == 'reassign':
+            if len(self.roster.workers) <= 1:
+                action = 'clarify'
+            else:
+                raw_owner = data.get('new_owner')
+                candidate = raw_owner.strip() if isinstance(raw_owner, str) else ''
+                worker_ids = {w.id for w in self.roster.workers}
+                new_owner = (
+                    candidate if candidate in worker_ids and candidate != current_owner
+                    else self.roster.pick_peer_reviewer(current_owner).id
+                )
+                self.tasks = [replace(t, owner=new_owner) if t.id == task.id else t for t in self.tasks]
+                self.sessions.pop(task.id, None)
+
+        if action in ('clarify', 'reassign'):
+            target_owner = new_owner or current_owner
+            if not message:
+                message = (
+                    f'Reassigned {task.id} from {current_owner} to {target_owner} after failure: {error_msg[:300]}'
+                    if action == 'reassign'
+                    else f'Retry {task.id} cleanly and address prior failure: {error_msg[:300]}'
+                )
+            if self.office is not None:
+                self.office.post(lead.id, target_owner, 'handoff', message, task_id=task.id)
+        else:
+            message = message or error_msg
+
+        record = {
+            'task_id': task.id,
+            'round': round_number,
+            'action': action,
+            'previous_owner': current_owner,
+            'new_owner': new_owner,
+            'message': message,
+        }
+        self.escalations.append(record)
+        audience = tuple(dict.fromkeys(aid for aid in (lead.id, current_owner, new_owner) if aid))
+        self.events.record(
+            'task_escalated', agent_id=lead.id, audience=audience,
+            task_id=task.id, round_number=round_number, data=record,
+        )
+        if ev := self._record_memory(
+            'task_escalated', audience, observer=lead.id,
+            author=lead.id, task_id=task.id, data=record,
+        ):
+            self._escalation_journal_ids.setdefault(task.id, []).append(ev.id)
+        return {'action': action, 'message': message, 'new_owner': new_owner}
 
     def on_task_committed(self, task_id: str, commit: str) -> None:
         owner_id = self._task_worker(task_id).id
@@ -374,6 +510,92 @@ class LiveBackend:
             'task_completed', self.roster.ids(), observer=owner_id,
             author=owner_id, task_id=task_id, commit=commit,
         )
+
+    def _run_peer_debate(self, task_id: str, brief: str, desc: str, diff: str,
+                         reviewer: AgentProfile, owner_id: str,
+                         comments: list[str]) -> tuple[PeerComment, list[int]]:
+        owner = self.roster.get(owner_id)
+        critique = '; '.join(comments)
+        audience = tuple(dict.fromkeys(
+            aid for aid in (reviewer.id, owner_id, self.roster.final_reviewer.id) if aid
+        ))
+        thread: list[dict] = []
+        debate_jids: list[int] = []
+
+        def post_turn(author_id: str, to_id: str, text: str) -> None:
+            clean = text.strip()
+            if not clean:
+                return
+            thread.append({'author': author_id, 'text': clean})
+            self.events.record(
+                'peer_debate_turn', agent_id=author_id, audience=audience,
+                task_id=task_id, round_number=self._round,
+                data={'to': to_id, 'text': clean},
+            )
+            if self.office is not None:
+                self.office.post(author_id, to_id, 'chat', clean, task_id=task_id)
+            elif ev := self._record_memory(
+                'peer_debate_turn', audience, observer=author_id,
+                author=author_id, task_id=task_id, data={'to': to_id, 'text': clean},
+            ):
+                debate_jids.append(ev.id)
+
+        post_turn(reviewer.id, owner_id, critique)
+        owner_prompt = (
+            f'Project brief:\n{brief}\n\nTask {task_id}:\n{desc}\n\n'
+            f'Your diff:\n{diff}\n\nPeer review critique from {reviewer.id}:\n{critique}'
+        )
+        if mem := self._memory_block(owner_id, collaborators=[reviewer.id], task_text=desc):
+            owner_prompt += f'\n\nPrivate memory:\n{mem}'
+        owner_msgs = _messages(
+            _with_persona(
+                owner,
+                'You are replying briefly to a peer review comment on your code. Explain your '
+                'rationale, acknowledge any real bug, or clarify how it satisfies the task in 1-4 sentences.',
+                self.config.personas,
+            ),
+            owner_prompt,
+        )
+        try:
+            owner_reply = chat_text(
+                self.config.worker, owner_msgs,
+                max_tokens=min(256, self.config.worker.max_tokens),
+                on_usage=self._usage('peer_debate', owner_id),
+            )
+            post_turn(owner_id, reviewer.id, owner_reply)
+            exchange = '\n'.join(f'- {turn["author"]}: {turn["text"]}' for turn in thread)
+            rev_prompt = (
+                f'Project brief:\n{brief}\n\nTask {task_id}:\n{desc}\n\n'
+                f'Diff:\n{diff}\n\nPeer review exchange:\n{exchange}'
+            )
+            if mem := self._memory_block(reviewer.id, collaborators=[owner_id], task_text=desc):
+                rev_prompt += f'\n\nPrivate memory:\n{mem}'
+            rev_msgs = _messages(
+                _with_persona(
+                    reviewer,
+                    'You are concluding a brief peer-review exchange. Decide whether the author '
+                    'resolved your concern (resolved=true) or if an issue remains (resolved=false). '
+                    'Reply briefly and, if unresolved, include a concise finding as JSON matching the schema.',
+                    self.config.personas,
+                ),
+                rev_prompt,
+            )
+            decision = chat_json(
+                self.config.worker, rev_msgs, 'peer_debate_decision', PEER_DEBATE_SCHEMA,
+                on_usage=self._usage('peer_debate', reviewer.id),
+            )
+        except LLMError:
+            return PeerComment(task_id, False, comments, reviewer_id=reviewer.id, thread=thread), debate_jids
+
+        rev_reply = decision.get('reply')
+        if isinstance(rev_reply, str) and rev_reply.strip():
+            post_turn(reviewer.id, owner_id, rev_reply)
+        if bool(decision.get('resolved')):
+            return PeerComment(task_id, True, comments, reviewer_id=reviewer.id, thread=thread), debate_jids
+        raw_finding = decision.get('finding')
+        finding_text = raw_finding.strip() if isinstance(raw_finding, str) else ''
+        final_comments = [finding_text] if finding_text else comments
+        return PeerComment(task_id, False, final_comments, reviewer_id=reviewer.id, thread=thread), debate_jids
 
     def peer_review(self, brief: str, round_tasks: list[str], commits: dict[str, str]) -> list[Finding]:
         if not round_tasks:
@@ -387,15 +609,22 @@ class LiveBackend:
         for task in self.tasks:
             for dep in task.depends_on:
                 dependents.setdefault(dep, []).append(task.id)
-
-        def review_one(task_id: str) -> PeerComment:
+        reviewers_by_task: dict[str, AgentProfile] = {}
+        for task_id in round_tasks:
             owner_id, task = owners_by_task.get(task_id), tasks_by_id.get(task_id)
             related_ids = list(dependents.get(task_id, ())) + (list(task.depends_on) if task else [])
             related_owners = [owners_by_task[rid] for rid in related_ids if rid in owners_by_task]
-            reviewer = self.roster.pick_peer_reviewer(owner_id, related_owners)
+            reviewers_by_task[task_id] = self.roster.pick_peer_reviewer(owner_id, related_owners)
+        self._set_statuses({r.id: 'reviewing' for r in reviewers_by_task.values()})
+
+        def review_one(task_id: str) -> tuple[PeerComment, list[int]]:
+            owner_id, task = owners_by_task.get(task_id), tasks_by_id.get(task_id)
+            reviewer = reviewers_by_task[task_id]
             diff = self.workspace.task_diff(task_id, commits[task_id])
             if not diff.strip():
-                return PeerComment(task_id, False, ['Task produced no file changes.'], reviewer_id=reviewer.id)
+                diff = self.workspace.task_cumulative_diff(task_id, commits[task_id])
+            if not diff.strip():
+                return PeerComment(task_id, False, ['Task produced no file changes.'], reviewer_id=reviewer.id), []
             desc = task.description if task is not None else task_id
             user_prompt = f'Project brief:\n{brief}\n\nTask {task_id}:\n{desc}\n\nDiff:\n{diff}'
             if mem := self._memory_block(reviewer.id, collaborators=[owner_id] if owner_id else (), task_text=desc):
@@ -413,23 +642,35 @@ class LiveBackend:
                 data = chat_json(self.config.worker, messages, 'peer_review', PEER_REVIEW_SCHEMA,
                                  on_usage=self._usage('peer_review', reviewer.id))
             except LLMError as error:
-                return PeerComment(task_id, False, [f'Peer review error: {error}'], reviewer_id=reviewer.id)
+                return PeerComment(task_id, False, [f'Peer review error: {error}'], reviewer_id=reviewer.id), []
             raw_comments = data.get('comments')
             comments = [c.strip() for c in raw_comments if isinstance(c, str) and c.strip()] \
                 if isinstance(raw_comments, list) else []
-            return PeerComment(task_id, bool(data.get('approved')), comments, reviewer_id=reviewer.id)
+            approved = bool(data.get('approved'))
+            if not approved and self.config.peer_debate and owner_id and owner_id != reviewer.id and comments:
+                return self._run_peer_debate(task_id, brief, desc, diff, reviewer, owner_id, comments)
+            return PeerComment(task_id, approved, comments, reviewer_id=reviewer.id), []
 
         workers = max(1, min(len(round_tasks), self.config.max_workers))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {task_id: pool.submit(review_one, task_id) for task_id in round_tasks}
             for task_id in round_tasks:
-                comment = futures[task_id].result()
-                self.peer_comments[task_id] = comment
+                comment, debate_jids = futures[task_id].result()
+                if debate_jids:
+                    self._peer_journal_ids.setdefault(task_id, []).extend(debate_jids)
+                prev = self.peer_comments.get(task_id)
+                stored = (
+                    replace(comment, thread=[*prev.thread, *comment.thread])
+                    if prev is not None and prev.thread else comment
+                )
+                self.peer_comments[task_id] = stored
                 owner_id = owners_by_task.get(task_id)
                 audience = tuple(dict.fromkeys(
                     aid for aid in (comment.reviewer_id, owner_id, self.roster.final_reviewer.id) if aid
                 ))
                 peer_data = {'approved': comment.approved, 'comments': list(comment.comments), 'owner_id': owner_id}
+                if comment.thread:
+                    peer_data['thread'] = list(comment.thread)
                 self.events.record(
                     'peer_reviewed', agent_id=comment.reviewer_id, audience=audience,
                     task_id=task_id, round_number=self._round, data=peer_data,
@@ -516,6 +757,7 @@ class LiveBackend:
 
     def review(self, brief: str, path: Path) -> list[Finding]:
         reviewer = self.roster.final_reviewer
+        self._set_statuses({reviewer.id: 'reviewing'})
         self._observe(reviewer.id, [
             self._plan_journal_id,
             *(eid for ids in self._peer_journal_ids.values() for eid in ids),
@@ -524,9 +766,7 @@ class LiveBackend:
         task_lines = '\n'.join(f'- {task.id}: {task.description}' for task in self.tasks)
         check_info = json.dumps(self.last_check, indent=2) if self.last_check else 'Not run.'
         peer_lines = [
-            f'- {t.id} [{"approved" if c.approved else "flagged"}'
-            f'{f" by {c.reviewer_id}" if c.reviewer_id else ""}]: '
-            f'{"; ".join(c.comments) or "no comments"}'
+            _format_peer_line(t.id, c)
             for t in self.tasks if (c := self.peer_comments.get(t.id)) is not None
         ]
         user_prompt = (
@@ -668,6 +908,7 @@ class LiveBackend:
                 *self._final_review_journal_ids,
                 run_ev.id,
                 *owned_peer_ids,
+                *(eid for ids in self._escalation_journal_ids.values() for eid in ids),
             ])
             unprocessed = self.memory.unprocessed_events(profile.id, run_id=self.run_id)
             if not unprocessed:
@@ -724,6 +965,20 @@ class LiveBackend:
         return created_summaries
 
 
+def _format_peer_line(task_id: str, comment: PeerComment) -> str:
+    status = 'approved' if comment.approved else 'flagged'
+    who = f' by {comment.reviewer_id}' if comment.reviewer_id else ''
+    notes = '; '.join(comment.comments) or 'no comments'
+    line = f'- {task_id} [{status}{who}]: {notes}'
+    if comment.thread:
+        turns = ' -> '.join(
+            f'{t["author"]}: {t["text"].replace(chr(10), " ")[:100]}'
+            for t in comment.thread
+        )
+        line += f' (debate: {turns})'
+    return line
+
+
 def _recollection_dict(rec: Recollection) -> dict:
     return {
         'id': rec.id, 'observer': rec.observer, 'coworker': rec.coworker,
@@ -740,6 +995,14 @@ def _format_memory_event(ev: JournalEvent) -> str:
     if ev.event_type == 'message_sent':
         text = str(data.get('text') or '').replace('\n', ' ').strip()[:160]
         return f'[#{ev.id}] message_sent {ev.author or "?"} -> {data.get("to") or "?"} ({data.get("kind") or "chat"}){task}: {text}'
+    if ev.event_type == 'peer_debate_turn':
+        text = str(data.get('text') or '').replace('\n', ' ').strip()[:160]
+        return f'[#{ev.id}] peer_debate_turn {ev.author or "?"} -> {data.get("to") or "?"}{task}: {text}'
+    if ev.event_type == 'task_escalated':
+        action = data.get('action') or '?'
+        target = f' -> {data["new_owner"]}' if data.get('new_owner') else ''
+        msg = str(data.get('message') or '').replace('\n', ' ').strip()[:160]
+        return f'[#{ev.id}] task_escalated{who}{task} ({action}{target}){f": {msg}" if msg else ""}'
     if ev.event_type == 'peer_reviewed':
         verdict = 'approved' if data.get('approved') else 'flagged'
         notes = '; '.join(c.strip() for c in (data.get('comments') or ()) if isinstance(c, str) and c.strip())[:160]
