@@ -280,7 +280,8 @@ class ServerManagerTests(unittest.TestCase):
             '/repo/root/.tools/llama-b12110/llama-b12110/llama-server',
             '-m', '/repo/root/models/nanbeige/Nanbeige4.2-3B-Q4_K_M.gguf',
             '--alias', 'Nanbeige4.2-3B', '--host', '127.0.0.1', '--port', '8080',
-            '-ngl', '99', '-c', '32768', '-np', '1', '-no-kvu', '-fa', 'on', '--fit', 'off',
+            '-ngl', '99', '-c', '32768', '-np', '1', '-no-kvu', '-fa', 'on',
+            '--reasoning-budget', '1024', '--fit', 'off',
         ))
         nb_ld = nb.env['LD_LIBRARY_PATH'].split(':')
         self.assertEqual(nb_ld[:2], [
@@ -295,7 +296,7 @@ class ServerManagerTests(unittest.TestCase):
             '-m', '/repo/root/models/nanbeige/Nanbeige4.2-3B-Q4_K_M.gguf',
             '--alias', 'Nanbeige4.2-3B', '--host', '127.0.0.1', '--port', '8090',
             '-ngl', '99', '-c', '262144', '-np', '4', '-no-kvu', '-fa', 'on',
-            '-ctk', 'q4_0', '-ctv', 'q4_0', '--fit', 'off',
+            '-ctk', 'q4_0', '-ctv', 'q4_0', '--reasoning-budget', '1024', '--fit', 'off',
         ))
 
         nb_custom_kv = nanbeige_spec(root, kv_quant='q8_0')
@@ -315,6 +316,7 @@ class ServerManagerTests(unittest.TestCase):
             '--jinja', '-ngl', '99', '-c', '32768', '-np', '1',
             '-fa', 'on', '-ctk', 'f16', '-ctv', 'f16', '--fit', 'off',
             '--temp', '1.0', '--top-p', '1.0', '--top-k', '0', '--min-p', '0.0',
+            '--reasoning-budget', '1536',
             '--host', '127.0.0.1', '--port', '8082', '--alias', 'inkling-2-mini',
         ))
         ink_ld = ink.env['LD_LIBRARY_PATH'].split(':')

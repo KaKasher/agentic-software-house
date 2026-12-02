@@ -303,7 +303,7 @@ class LiveBackend:
         try:
             return chat_text(
                 self.config.worker, messages,
-                max_tokens=min(256, self.config.worker.max_tokens),
+                max_tokens=min(1024, self.config.worker.max_tokens),
                 on_usage=self._usage('office_chat', recipient_id),
             )
         except LLMError:
@@ -559,7 +559,7 @@ class LiveBackend:
         try:
             owner_reply = chat_text(
                 self.config.worker, owner_msgs,
-                max_tokens=min(256, self.config.worker.max_tokens),
+                max_tokens=min(1024, self.config.worker.max_tokens),
                 on_usage=self._usage('peer_debate', owner_id),
             )
             post_turn(owner_id, reviewer.id, owner_reply)

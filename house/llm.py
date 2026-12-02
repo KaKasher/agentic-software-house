@@ -35,7 +35,7 @@ def normalize_base_url(value: str) -> str:
     return f'{url.scheme}://{netloc}{path or "/v1"}'
 
 
-def _post_chat(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[str, str | None]:
+def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[dict, str | None]:
     url = f'{normalize_base_url(endpoint.base_url)}/chat/completions'
     request = Request(
         url,
@@ -71,12 +71,15 @@ def _post_chat(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[str, s
     choices = data.get('choices')
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise LLMError(f'Missing choices in response from {url}')
-
     choice = choices[0]
-    finish_reason = choice.get('finish_reason')
     message = choice.get('message')
     if not isinstance(message, dict):
         raise LLMError(f'Missing message in response from {url}')
+    return message, choice.get('finish_reason')
+
+
+def _post_chat(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[str, str | None]:
+    message, finish_reason = _post_chat_raw(endpoint, payload, on_usage=on_usage)
     content = message.get('content')
     if content is None or (isinstance(content, str) and not content.strip()):
         raise LLMError(f'Empty model content (finish_reason={finish_reason!r})')
@@ -85,20 +88,7 @@ def _post_chat(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[str, s
     return content, finish_reason
 
 
-def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
-              schema: dict, *, temperature: float = 0.0, on_usage=None) -> dict:
-    payload = {
-        'model': endpoint.model,
-        'messages': messages,
-        'max_tokens': endpoint.max_tokens,
-        'temperature': temperature,
-        'stream': False,
-        'response_format': {
-            'type': 'json_schema',
-            'json_schema': {'name': schema_name, 'strict': True, 'schema': schema},
-        },
-    }
-    content, finish_reason = _post_chat(endpoint, payload, on_usage=on_usage)
+def _parse_json_object(content: str, finish_reason: str | None) -> dict:
     try:
         parsed = json.loads(content)
     except ValueError as error:
@@ -107,6 +97,70 @@ def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
     if not isinstance(parsed, dict):
         raise LLMError(f'Expected JSON object in model content, got {type(parsed).__name__}')
     return parsed
+
+
+def _extract_json_object(content: str, finish_reason: str | None) -> dict:
+    text = content.strip()
+    try:
+        return _parse_json_object(text, finish_reason)
+    except LLMError:
+        pass
+    decoder = json.JSONDecoder()
+    for index, ch in enumerate(text):
+        if ch != '{':
+            continue
+        try:
+            obj, _ = decoder.raw_decode(text, index)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return _parse_json_object(text, finish_reason)
+
+
+def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
+              schema: dict, *, temperature: float = 0.0, on_usage=None) -> dict:
+    base = {
+        'model': endpoint.model,
+        'messages': messages,
+        'max_tokens': endpoint.max_tokens,
+        'temperature': temperature,
+        'stream': False,
+    }
+    payload = {
+        **base,
+        'response_format': {
+            'type': 'json_schema',
+            'json_schema': {'name': schema_name, 'strict': True, 'schema': schema},
+        },
+    }
+    try:
+        content, finish_reason = _post_chat(endpoint, payload, on_usage=on_usage)
+    except LLMError as error:
+        if 'HTTP 400' not in str(error):
+            raise
+        # Some llama.cpp chat templates (e.g. Nanbeige) reject json_schema grammars with HTTP 400;
+        # fall back to forced single-tool calling with the same JSON schema.
+        tool_payload = {
+            **base,
+            'tools': [{'type': 'function', 'function': {
+                'name': schema_name,
+                'description': f'Return structured {schema_name} JSON.',
+                'parameters': schema,
+            }}],
+            'tool_choice': {'type': 'function', 'function': {'name': schema_name}},
+        }
+        message, finish_reason = _post_chat_raw(endpoint, tool_payload, on_usage=on_usage)
+        tool_calls = message.get('tool_calls')
+        if isinstance(tool_calls, list) and tool_calls and isinstance(tool_calls[0], dict):
+            args = (tool_calls[0].get('function') or {}).get('arguments')
+            if isinstance(args, str) and args.strip():
+                return _parse_json_object(args, finish_reason)
+        fallback_content = message.get('content')
+        if isinstance(fallback_content, str) and fallback_content.strip():
+            return _extract_json_object(fallback_content, finish_reason)
+        raise LLMError(f'Expected tool call for {schema_name} (finish_reason={finish_reason!r})') from error
+    return _parse_json_object(content, finish_reason)
 
 
 def chat_text(endpoint: Endpoint, messages: list[dict], *, temperature: float = 0.2,

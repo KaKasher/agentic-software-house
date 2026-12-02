@@ -890,7 +890,7 @@ class LivePipelineTests(unittest.TestCase):
 
             # Idle colleague replied via chat_text with Marek's persona
             self.assertEqual(len(office_msgs), 1)
-            self.assertEqual(office_msgs[0]['max_tokens'], 256)
+            self.assertEqual(office_msgs[0]['max_tokens'], 1024)
             self.assertIn('Marek Marucha', office_msgs[0]['messages'][0]['content'])
             self.assertIn('Should greet return uppercase?', office_msgs[0]['messages'][1]['content'])
 

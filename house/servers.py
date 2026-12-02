@@ -178,7 +178,8 @@ def _ld_library_path(*dirs: Path) -> str:
 
 
 def nanbeige_spec(root: Path, *, port: int = 8080, workers: int = 1, context_per_slot: int = 32768,
-                  model_alias: str = 'Nanbeige4.2-3B', kv_quant: str | None = None) -> ServerSpec:
+                  model_alias: str = 'Nanbeige4.2-3B', kv_quant: str | None = None,
+                  reasoning_budget: int = 1024) -> ServerSpec:
     if workers < 1 or context_per_slot < 1:
         raise ValueError('workers and context_per_slot must be positive')
     root = Path(root)
@@ -191,7 +192,9 @@ def nanbeige_spec(root: Path, *, port: int = 8080, workers: int = 1, context_per
         str(bin_dir / 'llama-server'), '-m', str(root / 'models/nanbeige/Nanbeige4.2-3B-Q4_K_M.gguf'),
         '--alias', model_alias, '--host', '127.0.0.1', '--port', str(port),
         '-ngl', '99', '-c', str(total_context), '-np', str(workers), '-no-kvu', '-fa', 'on',
-        *(['-ctk', kv, '-ctv', kv] if kv else []), '--fit', 'off',
+        *(['-ctk', kv, '-ctv', kv] if kv else []),
+        *(['--reasoning-budget', str(reasoning_budget)] if reasoning_budget >= 0 else []),
+        '--fit', 'off',
     ]
     return ServerSpec(
         name='nanbeige', command=tuple(command), base_url=f'http://127.0.0.1:{port}',
@@ -201,7 +204,7 @@ def nanbeige_spec(root: Path, *, port: int = 8080, workers: int = 1, context_per
 
 def inkling_spec(root: Path, *, port: int = 8082, context: int = 32768,
                  model_alias: str = 'inkling-2-mini', dspark: bool = True,
-                 kv_cache: str = 'f16') -> ServerSpec:
+                 kv_cache: str = 'f16', reasoning_budget: int = 1536) -> ServerSpec:
     if context < 1:
         raise ValueError('context must be positive')
     root = Path(root)
@@ -218,6 +221,7 @@ def inkling_spec(root: Path, *, port: int = 8082, context: int = 32768,
         *draft, '--jinja', '-ngl', '99', '-c', str(context), '-np', '1',
         '-fa', 'on', '-ctk', kv_cache, '-ctv', kv_cache, '--fit', 'off',
         '--temp', '1.0', '--top-p', '1.0', '--top-k', '0', '--min-p', '0.0',
+        *(['--reasoning-budget', str(reasoning_budget)] if reasoning_budget >= 0 else []),
         '--host', '127.0.0.1', '--port', str(port), '--alias', model_alias,
     )
     return ServerSpec(

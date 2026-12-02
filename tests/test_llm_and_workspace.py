@@ -133,6 +133,54 @@ class LLMTests(unittest.TestCase):
             },
         })
 
+    def test_chat_json_http_400_falls_back_to_tool_call(self):
+        schema = {
+            'type': 'object',
+            'properties': {'approved': {'type': 'boolean'}},
+            'required': ['approved'],
+            'additionalProperties': False,
+        }
+
+        def responder(req):
+            if 'response_format' in req['body']:
+                return 400, {'error': {'message': 'Failed to initialize samplers: std::exception'}}
+            return 200, {
+                'choices': [{
+                    'finish_reason': 'tool_calls',
+                    'message': {
+                        'role': 'assistant', 'content': '',
+                        'tool_calls': [{'type': 'function', 'function': {
+                            'name': 'peer_review', 'arguments': '{"approved": true}',
+                        }}],
+                    },
+                }],
+            }
+
+        with mock_server(responder) as (base_url, captured):
+            endpoint = Endpoint(base_url=base_url, model='nanbeige', timeout=5.0)
+            result = chat_json(endpoint, [{'role': 'user', 'content': 'review'}], 'peer_review', schema)
+        self.assertEqual(result, {'approved': True})
+        self.assertEqual(len(captured), 2)
+        self.assertIn('response_format', captured[0]['body'])
+        self.assertEqual(captured[1]['body']['tool_choice'],
+                         {'type': 'function', 'function': {'name': 'peer_review'}})
+
+        # Also handles fallback reply emitted as fenced JSON in message.content instead of tool_calls
+        def content_responder(req):
+            if 'response_format' in req['body']:
+                return 400, {'error': {'message': 'Failed to initialize samplers'}}
+            return 200, {
+                'choices': [{
+                    'finish_reason': 'stop',
+                    'message': {'role': 'assistant', 'content': 'Here is my review:\n```json\n{"approved": false}\n```'},
+                }],
+            }
+
+        with mock_server(content_responder) as (base_url, _):
+            endpoint = Endpoint(base_url=base_url, model='nanbeige', timeout=5.0)
+            result2 = chat_json(endpoint, [{'role': 'user', 'content': 'review'}], 'peer_review', schema)
+        self.assertEqual(result2, {'approved': False})
+
     def test_chat_json_http_500_includes_bounded_body(self):
         huge_error = ('boom ' * 500).encode('utf-8')
         with mock_server(lambda _req: (500, huge_error)) as (base_url, _):
