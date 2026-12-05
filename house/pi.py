@@ -5,6 +5,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
+import time
 
 from .demo import CheckoutDemo
 from .orchestrator import WorkerFailure
@@ -70,6 +71,19 @@ class PiRunner:
             attempt = PiAttempt(task.id, str(path), str(stdout), str(stderr), agent_id=agent_id)
             self.attempts[attempt_id] = attempt
             prior_session = self.sessions.get(task.id) if self.resume else None
+        meta_path = self.logs / f'{attempt_id}.meta.json'
+        try:
+            meta_path.write_text(
+                json.dumps({
+                    'attempt_id': attempt_id,
+                    'task_id': task.id,
+                    'agent_id': agent_id,
+                    'started_at': time.time(),
+                }, ensure_ascii=False) + '\n',
+                encoding='utf-8',
+            )
+        except OSError:
+            pass
         request = {
             'task_id': task.id,
             'description': task.description,

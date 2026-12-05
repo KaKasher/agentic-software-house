@@ -1,7 +1,9 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 DEFAULT_ROSTER = Path(__file__).resolve().parents[1] / 'config' / 'agents.json'
 VALID_ROLES = frozenset({'worker', 'team_lead', 'final_reviewer'})
@@ -110,9 +112,7 @@ def _parse_str_tuple(raw: object, field: str, agent_id: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw)
 
 
-def load_roster(path: Path | None = None) -> Roster:
-    roster_path = DEFAULT_ROSTER if path is None else Path(path)
-    data = json.loads(roster_path.read_text(encoding='utf-8'))
+def validate_roster_data(data: object) -> Roster:
     if not isinstance(data, dict) or not isinstance(data.get('profiles'), list):
         raise ValueError('roster JSON must be an object with a "profiles" list')
     profiles = []
@@ -129,3 +129,38 @@ def load_roster(path: Path | None = None) -> Roster:
             persona_prompt=_parse_str_tuple(raw.get('persona_prompt', []), 'persona_prompt', agent_id),
         ))
     return Roster(profiles)
+
+
+def load_roster(path: Path | None = None) -> Roster:
+    roster_path = DEFAULT_ROSTER if path is None else Path(path)
+    data = json.loads(roster_path.read_text(encoding='utf-8'))
+    return validate_roster_data(data)
+
+
+def save_roster(roster: Roster, path: Path | None = None) -> Path:
+    roster_path = DEFAULT_ROSTER if path is None else Path(path)
+    roster_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({'profiles': roster.to_dict()}, indent=2, ensure_ascii=False) + '\n'
+    tmp_path: str | None = None
+    try:
+        with NamedTemporaryFile(
+            'w',
+            dir=roster_path.parent,
+            prefix=f'.{roster_path.name}.',
+            suffix='.tmp',
+            encoding='utf-8',
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, roster_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return roster_path
