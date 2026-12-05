@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } fro
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-const DEFAULT_MAX_TURNS = 48;
+const DEFAULT_MAX_TURNS = 128;
 const DEFAULT_LOOP_REDIRECT_AFTER = 2;
 const DEFAULT_LOOP_ABORT_AFTER = 4;
 const DEFAULT_ERROR_REDIRECT_AFTER = 3;
@@ -357,12 +357,12 @@ function formatExecOutput(header, out, err) {
   return text;
 }
 
-function bwrapArgsFor(cwd, emptyGit, command) {
+function bwrapArgsFor(cwd, execDir, emptyGit, command) {
   const args = ['--die-with-parent', '--unshare-net'];
   for (const dir of ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc']) {
     if (existsSync(dir)) args.push('--ro-bind', dir, dir);
   }
-  args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--bind', cwd, cwd);
+  args.push('--proc', '/proc', '--dev', '/dev', '--bind', execDir, '/tmp', '--bind', cwd, cwd);
   const gitPath = join(cwd, '.git');
   try {
     const st = lstatSync(gitPath);
@@ -377,7 +377,7 @@ function bwrapArgsFor(cwd, emptyGit, command) {
 
 function execTool(cwd, execDir, timeoutMs, emptyGit) {
   const isWin = process.platform === 'win32';
-  const useBwrap = !isWin && spawnSync('bwrap', bwrapArgsFor(cwd, emptyGit, 'true'), { stdio: 'ignore' }).status === 0;
+  const useBwrap = !isWin && spawnSync('bwrap', bwrapArgsFor(cwd, execDir, emptyGit, 'true'), { stdio: 'ignore' }).status === 0;
   const shell = isWin ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
   const env = useBwrap
     ? {
@@ -418,7 +418,7 @@ function execTool(cwd, execDir, timeoutMs, emptyGit) {
       if (!command.trim()) throw new Error('command must be a nonempty string');
       if (signal?.aborted) throw new Error('Command aborted');
       const bin = useBwrap ? 'bwrap' : shell;
-      const binArgs = useBwrap ? bwrapArgsFor(cwd, emptyGit, command) : (isWin ? ['/d', '/s', '/c', command] : ['-c', command]);
+      const binArgs = useBwrap ? bwrapArgsFor(cwd, execDir, emptyGit, command) : (isWin ? ['/d', '/s', '/c', command] : ['-c', command]);
       return new Promise((resolvePromise, rejectPromise) => {
         const child = spawn(bin, binArgs, {
           cwd,

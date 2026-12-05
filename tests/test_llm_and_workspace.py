@@ -114,9 +114,12 @@ class LLMTests(unittest.TestCase):
         with mock_server(responder) as (base_url, captured):
             endpoint = Endpoint(base_url=base_url, model='local-model', max_tokens=512, timeout=5.0)
             result = chat_json(endpoint, messages, 'ping_schema', schema, temperature=0.2)
+            no_timeout_ep = Endpoint(base_url=base_url, model='local-model', timeout=None)
+            self.assertEqual(chat_json(no_timeout_ep, messages, 'ping_schema', schema), {'ok': True})
 
         self.assertEqual(result, {'ok': True})
-        self.assertEqual(len(captured), 1)
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[1]['body']['max_tokens'], 8192)
         req = captured[0]
         self.assertEqual(req['path'], '/v1/chat/completions')
         self.assertEqual(req['headers']['Authorization'], 'Bearer local')

@@ -805,6 +805,8 @@ class LivePipelineTests(unittest.TestCase):
             ['--backend', 'pi', '--roster', 'config/agents.json'],
             ['--backend', 'live', '--rework'],
             ['--backend', 'live', '--check-timeout', '0'],
+            ['--backend', 'live', '--pi-timeout', '0'],
+            ['--backend', 'live', '--planner-timeout', '-1'],
             ['--backend', 'live', '--pi-max-turns', '0'],
             ['--backend', 'live', '--manage-servers', '--pi-url', 'https://example.com'],
             ['--backend', 'live', '--roster', 'nonexistent-roster.json'],
@@ -895,7 +897,7 @@ class LivePipelineTests(unittest.TestCase):
 
             # Idle colleague replied via chat_text with Marek's persona
             self.assertEqual(len(office_msgs), 1)
-            self.assertEqual(office_msgs[0]['max_tokens'], 2048)
+            self.assertEqual(office_msgs[0]['max_tokens'], 8192)
             self.assertIn('Marek Marucha', office_msgs[0]['messages'][0]['content'])
             self.assertIn('Should greet return uppercase?', office_msgs[0]['messages'][1]['content'])
 
@@ -1035,7 +1037,7 @@ class LivePipelineTests(unittest.TestCase):
             b1.tasks = [Task('parser', 'Implement parse()', owner='michal-taczka')]
             b1.peer_review('Parse input', ['parser'], {'parser': c1})
             debate_chat_reqs = [r for r in worker_reqs if r['schema'] is None]
-            self.assertEqual(debate_chat_reqs[-1]['body']['max_tokens'], 2048)
+            self.assertEqual(debate_chat_reqs[-1]['body']['max_tokens'], 8192)
             pc1 = b1.peer_comments['parser']
             self.assertTrue(pc1.approved)
             self.assertEqual(len(pc1.thread), 3)

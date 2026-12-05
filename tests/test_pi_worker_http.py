@@ -480,12 +480,14 @@ class PiWorkerHTTPTests(unittest.TestCase):
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                # 1. Brief forwarding + context_tokens reporting + bwrap worktree isolation
+                # 1. Brief forwarding + context_tokens reporting + bwrap worktree isolation + persistent /tmp
                 server.requests = []
-                bwrap_cmd = f'python3 -c "import os; print(os.path.exists({str(outside)!r}), repr(open(\'.git\').read()))"'
+                bwrap_cmd = f'python3 -c "import os; open(\'/tmp/persist.txt\', \'w\').write(\'ok\'); print(os.path.exists({str(outside)!r}), repr(open(\'.git\').read()))"'
+                bwrap_cmd_2 = 'python3 -c "print(\'TMP=\' + open(\'/tmp/persist.txt\').read())"'
                 server.handler = lambda turn, _req: (
                     ('tool', 'run_command', {'command': bwrap_cmd})
-                    if turn == 1 else ('text', 'Checked environment.')
+                    if turn == 1 else ('tool', 'run_command', {'command': bwrap_cmd_2})
+                    if turn == 2 else ('text', 'Checked environment.')
                 )
                 proc = run_worker(worktree, {
                     'task_id': 'pricing',
@@ -500,6 +502,8 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 res = json.loads(proc.stdout.splitlines()[-1])
                 self.assertGreater(res['context_tokens'], 0)
                 tool_out = server.requests[1]['messages'][-1]['content']
+                tmp_out = server.requests[2]['messages'][-1]['content']
+                self.assertIn('TMP=ok', tmp_out)
                 if shutil.which('bwrap'):
                     probe = subprocess.run(
                         ['bwrap', '--die-with-parent', '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',

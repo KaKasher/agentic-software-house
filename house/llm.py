@@ -15,8 +15,8 @@ class Endpoint:
     base_url: str
     model: str
     context_window: int = 32768
-    max_tokens: int = 2048
-    timeout: float = 180.0
+    max_tokens: int = 8192
+    timeout: float | None = None
 
 
 def normalize_base_url(value: str) -> str:
@@ -44,7 +44,7 @@ def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[di
         method='POST',
     )
     try:
-        with urlopen(request, timeout=endpoint.timeout) as response:
+        with (urlopen(request, timeout=endpoint.timeout) if endpoint.timeout is not None else urlopen(request)) as response:
             raw = response.read()
     except HTTPError as error:
         try:

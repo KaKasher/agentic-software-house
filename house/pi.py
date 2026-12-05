@@ -19,7 +19,7 @@ class PiConfig:
     model: str
     context_window: int
     max_tokens: int
-    timeout: float
+    timeout: float | None = None
 
 
 @dataclass

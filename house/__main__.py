@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _validate_endpoint(parser, prefix: str, url: str, model: str,
-                       context: int, max_tokens: int, timeout: float) -> Endpoint:
+                       context: int, max_tokens: int, timeout: float | None) -> Endpoint:
     try:
         normalized = normalize_base_url(url)
     except ValueError as error:
@@ -36,7 +36,7 @@ def _validate_endpoint(parser, prefix: str, url: str, model: str,
         parser.error(f'--{prefix}-context must be a positive integer representable by Node.js')
     if not 0 < max_tokens < context:
         parser.error(f'--{prefix}-max-tokens must be positive and smaller than --{prefix}-context')
-    if not isfinite(timeout) or timeout <= 0:
+    if timeout is not None and (not isfinite(timeout) or timeout <= 0):
         parser.error(f'--{prefix}-timeout must be finite and positive')
     return Endpoint(normalized, model, context, max_tokens, timeout)
 
@@ -165,10 +165,10 @@ def _add_live_args(parser: argparse.ArgumentParser) -> None:
                         help='Worker model alias (default: Nanbeige4.2-3B)')
     parser.add_argument('--pi-context', type=int, default=32768,
                         help='Context size in tokens per worker slot (default: 32768)')
-    parser.add_argument('--pi-max-tokens', type=int, default=2048,
-                        help='Maximum output tokens per worker response (default: 2048)')
-    parser.add_argument('--pi-timeout', type=float, default=180,
-                        help='Wall time limit per Pi worker attempt in seconds (default: 180)')
+    parser.add_argument('--pi-max-tokens', type=int, default=8192,
+                        help='Maximum output tokens per worker response (default: 8192)')
+    parser.add_argument('--pi-timeout', type=float, default=None,
+                        help='Optional wall time limit per Pi worker attempt in seconds (default: none)')
     parser.add_argument('--pi-max-turns', type=int,
                         help='Maximum agent turns per Pi worker attempt')
     parser.add_argument('--planner-url', default='http://127.0.0.1:8082',
@@ -177,10 +177,10 @@ def _add_live_args(parser: argparse.ArgumentParser) -> None:
                         help='Planner/reviewer model alias (default: inkling-2-mini)')
     parser.add_argument('--planner-context', type=int, default=32768,
                         help='Context size in tokens for planner/reviewer (default: 32768)')
-    parser.add_argument('--planner-max-tokens', type=int, default=4096,
-                        help='Maximum output tokens for planner/reviewer (default: 4096)')
-    parser.add_argument('--planner-timeout', type=float, default=180,
-                        help='Request timeout in seconds for planner/reviewer (default: 180)')
+    parser.add_argument('--planner-max-tokens', type=int, default=8192,
+                        help='Maximum output tokens for planner/reviewer (default: 8192)')
+    parser.add_argument('--planner-timeout', type=float, default=None,
+                        help='Optional request timeout in seconds for planner/reviewer (default: none)')
     parser.add_argument('--manage-servers', action='store_true',
                         help='Launch and swap local Nanbeige/Inkling servers')
     parser.add_argument('--no-dspark', action='store_true',
