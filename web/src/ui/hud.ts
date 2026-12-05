@@ -1,6 +1,13 @@
 import { COLLEAGUE_ROSTER } from '../data/roster';
 import type { CameraViewState } from '../engine/cameraViewport';
 import type {
+  ApiAgentProfile,
+  DerivedRunView,
+  MemoryResponse,
+  RunPlaybackState,
+} from '../types/backend';
+import type {
+  AgentRole,
   CameraPreset,
   ColleagueProfile,
   DuckCommand,
@@ -9,10 +16,27 @@ import type {
   LoadedVoxelAsset,
   ScenarioPreset,
   SceneSnapshot,
+  StudioMode,
 } from '../types/studio';
+import {
+  createBrainEntryCard,
+  formatTokens,
+  renderAgentMemorySection,
+} from './brainRenderer';
 import { DuckInspectorCanvas } from './inspectorCanvas';
 
+export type InspectorTab = 'overview' | 'brain' | 'memory' | 'edit';
+
 export interface HudCallbacks {
+  onModeChange: (mode: StudioMode) => void;
+  onOpenRunsModal: () => void;
+  onOpenLaunchModal: () => void;
+  onOpenRosterModal: () => void;
+  onToggleRunPanel: () => void;
+  onRetryBackend: () => void;
+  onOpenAgentInRunPanel: (agentId: string) => void;
+  onLoadPrompt: (seq: number) => Promise<Array<{ role: string; content: string }> | null>;
+  onSaveAgentProfile: (profile: ApiAgentProfile) => Promise<void>;
   onScenarioChange: (preset: ScenarioPreset) => void;
   onCameraChange: (preset: CameraPreset) => void;
   onFloorChange: (style: FloorStyle) => void;
@@ -64,6 +88,8 @@ const COMMAND_OPTIONS: ReadonlyArray<{ id: DuckCommand; label: string }> = [
 
 interface RosterPillHandle {
   btn: HTMLButtonElement;
+  swatchEl: HTMLSpanElement;
+  nameEl: HTMLSpanElement;
   badgeEl: HTMLSpanElement;
   lastBadgeText: string;
   lastBadgeTone: string;
@@ -239,9 +265,21 @@ function createPixelIcon(
 export class StudioHud {
   private readonly callbacks: HudCallbacks;
 
+  private readonly rootEl: HTMLDivElement;
+  private readonly hudLayerEl: HTMLDivElement;
   private readonly officeCanvas: HTMLCanvasElement;
   private readonly pausedBannerEl: HTMLDivElement;
   private readonly navHintEl: HTMLDivElement;
+
+  private readonly modeBtns = new Map<StudioMode, HTMLButtonElement>();
+  private readonly scenarioTrayEl: HTMLDivElement;
+  private readonly runsBarTrayEl: HTMLDivElement;
+  private readonly runPickerBtn: HTMLButtonElement;
+  private readonly runPickerDotEl: HTMLSpanElement;
+  private readonly runPickerLabelEl: HTMLSpanElement;
+  private readonly feedToggleBtn: HTMLButtonElement;
+  private readonly teamBtn: HTMLButtonElement;
+  private readonly offlineBtn: HTMLButtonElement;
 
   private readonly scenarioBtns = new Map<ScenarioPreset, HTMLButtonElement>();
   private readonly cameraBtns = new Map<CameraPreset, HTMLButtonElement>();
@@ -260,6 +298,13 @@ export class StudioHud {
 
   private readonly drawerBackdropEl: HTMLDivElement;
   private readonly inspectorCardEl: HTMLElement;
+  private readonly inspectorTabsEl: HTMLDivElement;
+  private readonly inspectorTabBtns = new Map<InspectorTab, HTMLButtonElement>();
+  private readonly inspectorOverviewPaneEl: HTMLDivElement;
+  private readonly inspectorBrainPaneEl: HTMLDivElement;
+  private readonly inspectorMemoryPaneEl: HTMLDivElement;
+  private readonly inspectorEditPaneEl: HTMLDivElement;
+
   private readonly inspectorCanvas: DuckInspectorCanvas;
   private readonly inspectorActionChipEl: HTMLSpanElement;
   private readonly inspectorFollowBtn: HTMLButtonElement;
@@ -270,6 +315,8 @@ export class StudioHud {
   private readonly inspectorAccessoryEl: HTMLSpanElement;
   private readonly inspectorStatusEl: HTMLDivElement;
   private readonly inspectorPersonaEl: HTMLParagraphElement;
+  private readonly runAgentBoxEl: HTMLDivElement;
+  private readonly cmdSectionEl: HTMLElement;
   private readonly inspectorModeChipEl: HTMLSpanElement;
   private readonly commandBtns = new Map<DuckCommand, HTMLButtonElement>();
   private readonly activityRows: ActivityRowHandle[] = [];
@@ -279,6 +326,19 @@ export class StudioHud {
   private readonly loadingFillEl: HTMLDivElement;
   private readonly loadingCountEl: HTMLSpanElement;
   private readonly loadingPctEl: HTMLSpanElement;
+
+  private studioMode: StudioMode = 'sandbox';
+  private backendOnline = false;
+  private activeInspectorTab: InspectorTab = 'overview';
+  private brainFilter: 'all' | 'thinking' | 'tools' | 'output' = 'all';
+  private latestRunView: DerivedRunView | null = null;
+  private latestPlayback: RunPlaybackState | null = null;
+  private latestMemory: MemoryResponse | null = null;
+  private latestRoster: ColleagueProfile[] = COLLEAGUE_ROSTER;
+  private lastBrainSig = '';
+  private lastMemorySig = '';
+  private lastEditProfileSig = '';
+  private lastRunAgentSig = '';
 
   // Diff caches to eliminate redundant DOM writes during 60fps loop
   private lastScenario: ScenarioPreset | null = null;
@@ -292,7 +352,7 @@ export class StudioHud {
   private lastFollowing: boolean | null = null;
   private currentSelectedId: string | null = null;
   private lastDrawerOpen: boolean | null = null;
-  private lastInspectedProfileId: string | null = null;
+  private lastInspectedProfileSig = '';
   private lastInspectorActionLabel = '';
   private lastInspectorActionTone = '';
   private lastInspectorStatus = '';
@@ -305,6 +365,7 @@ export class StudioHud {
     mountEl.textContent = '';
 
     const root = createEl('div', 'studio-root');
+    this.rootEl = root;
 
     // 1. Full-Bleed Canvas
     this.officeCanvas = createEl('canvas');
@@ -313,16 +374,33 @@ export class StudioHud {
 
     // 2. Floating HUD Layer
     const hudLayer = createEl('div', 'hud-layer');
+    this.hudLayerEl = hudLayer;
 
-    // ── Top-Left: Studio Brand Nameplate + Scenario Switcher ──────────────
+    // ── Top-Left: Studio Brand Nameplate + Mode Switcher + Scenario/Run Controls ──
     const topLeft = createEl('div', 'hud-top-left');
 
     const brandPlaque = createEl('div', 'hud-tray brand-plaque');
     const title = createEl('h1', 'brand-title', 'Duck House');
-    const tag = createEl('span', 'brand-tag', 'Sandbox');
-    brandPlaque.append(createPixelDuckEmblem(), title, tag);
+
+    const modeSwitch = createEl('div', 'mode-switch');
+    modeSwitch.setAttribute('role', 'group');
+    modeSwitch.setAttribute('aria-label', 'Studio mode');
+    for (const opt of [
+      { id: 'sandbox' as const, label: 'Sandbox' },
+      { id: 'runs' as const, label: 'Runs' },
+    ]) {
+      const mBtn = createEl('button', `mode-switch-btn ${opt.id === 'sandbox' ? 'is-active' : ''}`, opt.label);
+      mBtn.type = 'button';
+      mBtn.dataset.mode = opt.id;
+      mBtn.addEventListener('click', () => this.callbacks.onModeChange(opt.id));
+      this.modeBtns.set(opt.id, mBtn);
+      modeSwitch.append(mBtn);
+    }
+
+    brandPlaque.append(createPixelDuckEmblem(), title, modeSwitch);
 
     const scenarioTray = createEl('div', 'hud-tray scenario-tray');
+    this.scenarioTrayEl = scenarioTray;
     scenarioTray.setAttribute('role', 'group');
     scenarioTray.setAttribute('aria-label', 'Studio scenarios');
     for (const opt of SCENARIO_OPTIONS) {
@@ -334,7 +412,43 @@ export class StudioHud {
       scenarioTray.append(btn);
     }
 
-    topLeft.append(brandPlaque, scenarioTray);
+    const runsBarTray = createEl('div', 'hud-tray runs-bar-tray is-hidden-el');
+    this.runsBarTrayEl = runsBarTray;
+    this.runPickerBtn = createEl('button', 'tactile-btn run-picker-btn');
+    this.runPickerBtn.type = 'button';
+    this.runPickerBtn.dataset.control = 'pick-run';
+    this.runPickerDotEl = createEl('span', 'status-dot');
+    this.runPickerLabelEl = createEl('span', 'run-picker-label', 'Select Run…');
+    this.runPickerBtn.append(this.runPickerDotEl, this.runPickerLabelEl);
+    this.runPickerBtn.addEventListener('click', () => this.callbacks.onOpenRunsModal());
+
+    this.feedToggleBtn = createEl('button', 'tactile-btn', 'Inspector');
+    this.feedToggleBtn.type = 'button';
+    this.feedToggleBtn.dataset.control = 'run-panel';
+    this.feedToggleBtn.addEventListener('click', () => this.callbacks.onToggleRunPanel());
+
+    const launchBtn = createEl('button', 'tactile-btn', '+ Run');
+    launchBtn.type = 'button';
+    launchBtn.dataset.control = 'new-run';
+    launchBtn.addEventListener('click', () => this.callbacks.onOpenLaunchModal());
+
+    runsBarTray.append(this.runPickerBtn, this.feedToggleBtn, launchBtn);
+
+    const teamTray = createEl('div', 'hud-tray controls-tray');
+    this.teamBtn = createEl('button', 'tactile-btn is-hidden-el', 'Team');
+    this.teamBtn.type = 'button';
+    this.teamBtn.dataset.control = 'team-editor';
+    this.teamBtn.title = 'Edit config/agents.json roster';
+    this.teamBtn.addEventListener('click', () => this.callbacks.onOpenRosterModal());
+
+    this.offlineBtn = createEl('button', 'tactile-btn offline-pill-btn', 'Backend Offline');
+    this.offlineBtn.type = 'button';
+    this.offlineBtn.title = 'Click to retry connecting to house.web API';
+    this.offlineBtn.addEventListener('click', () => this.callbacks.onRetryBackend());
+
+    teamTray.append(this.teamBtn, this.offlineBtn);
+
+    topLeft.append(brandPlaque, scenarioTray, runsBarTray, teamTray);
 
     // ── Top-Right: Isometric Angle, Zoom & Playback Controls ──────────────
     const topRight = createEl('div', 'hud-top-right');
@@ -490,7 +604,26 @@ export class StudioHud {
     headerActions.append(this.inspectorFollowBtn, closeBtn);
     header.append(eyebrow, headerActions);
 
+    this.inspectorTabsEl = createEl('div', 'inspector-tabs');
+    for (const tab of [
+      { id: 'overview' as const, label: 'Overview' },
+      { id: 'brain' as const, label: 'Brain' },
+      { id: 'memory' as const, label: 'Memory' },
+      { id: 'edit' as const, label: 'Edit' },
+    ]) {
+      const tBtn = createEl('button', `inspector-tab-btn ${tab.id === 'overview' ? 'is-active' : ''}`, tab.label);
+      tBtn.type = 'button';
+      tBtn.dataset.inspectorTab = tab.id;
+      tBtn.addEventListener('click', () => this.setInspectorTab(tab.id));
+      this.inspectorTabBtns.set(tab.id, tBtn);
+      this.inspectorTabsEl.append(tBtn);
+    }
+
     const scrollBody = createEl('div', 'inspector-scroll');
+    this.inspectorOverviewPaneEl = createEl('div', 'inspector-tab-pane');
+    this.inspectorBrainPaneEl = createEl('div', 'inspector-tab-pane is-hidden-el');
+    this.inspectorMemoryPaneEl = createEl('div', 'inspector-tab-pane is-hidden-el');
+    this.inspectorEditPaneEl = createEl('div', 'inspector-tab-pane is-hidden-el');
 
     // Live 1.0x Polaroid Portrait
     const previewWrap = createEl('div', 'inspector-preview-wrap');
@@ -533,8 +666,12 @@ export class StudioHud {
       this.inspectorPersonaEl
     );
 
-    // Quick Commands
+    // Active Run Task & Tokens (visible in Runs mode)
+    this.runAgentBoxEl = createEl('div', 'run-agent-summary-box is-hidden-el');
+
+    // Quick Commands (visible in Sandbox mode)
     const cmdSection = createEl('section', 'inspector-section');
+    this.cmdSectionEl = cmdSection;
     const cmdHead = createEl('div', 'inspector-section-head');
     cmdHead.append(createEl('h3', 'inspector-section-title', 'Send To'));
     this.inspectorModeChipEl = createEl('span', 'mode-chip', 'Auto');
@@ -574,8 +711,14 @@ export class StudioHud {
     this.activityEmptyEl = createEl('p', 'activity-empty-msg', 'No recent notes yet.');
     activitySection.append(activityHead, activityList, this.activityEmptyEl);
 
-    scrollBody.append(previewWrap, identity, cmdSection, activitySection);
-    this.inspectorCardEl.append(drawerHandle, header, scrollBody);
+    this.inspectorOverviewPaneEl.append(previewWrap, identity, this.runAgentBoxEl, cmdSection, activitySection);
+    scrollBody.append(
+      this.inspectorOverviewPaneEl,
+      this.inspectorBrainPaneEl,
+      this.inspectorMemoryPaneEl,
+      this.inspectorEditPaneEl
+    );
+    this.inspectorCardEl.append(drawerHandle, header, this.inspectorTabsEl, scrollBody);
 
     hudLayer.append(
       topLeft,
@@ -619,6 +762,8 @@ export class StudioHud {
     this.setCameraPreset('se');
     this.setFloorStyle('oak_plank');
     this.setMuted(false);
+    this.setBackendOnline(false);
+    this.setStudioMode('sandbox');
     window.addEventListener('keydown', this.onWindowKeyDown);
   }
 
@@ -644,6 +789,88 @@ export class StudioHud {
 
   public getOfficeCanvas(): HTMLCanvasElement {
     return this.officeCanvas;
+  }
+
+  public getHudLayer(): HTMLElement {
+    return this.hudLayerEl;
+  }
+
+  public getRootElement(): HTMLElement {
+    return this.rootEl;
+  }
+
+  public setBackendOnline(online: boolean): void {
+    this.backendOnline = online;
+    this.teamBtn.classList.toggle('is-hidden-el', !online);
+    this.offlineBtn.classList.toggle('is-hidden-el', online);
+    const editBtn = this.inspectorTabBtns.get('edit');
+    if (editBtn) editBtn.classList.toggle('is-hidden-el', !online);
+    if (!online && this.activeInspectorTab === 'edit') {
+      this.setInspectorTab('overview');
+    }
+  }
+
+  public setStudioMode(mode: StudioMode): void {
+    this.studioMode = mode;
+    for (const [id, btn] of this.modeBtns) {
+      btn.classList.toggle('is-active', id === mode);
+    }
+    this.scenarioTrayEl.classList.toggle('is-hidden-el', mode !== 'sandbox');
+    this.runsBarTrayEl.classList.toggle('is-hidden-el', mode !== 'runs');
+    this.cmdSectionEl.classList.toggle('is-hidden-el', mode !== 'sandbox');
+    this.runAgentBoxEl.classList.toggle('is-hidden-el', mode !== 'runs');
+    this.lastRunAgentSig = '';
+    this.lastBrainSig = '';
+    this.lastMemorySig = '';
+  }
+
+  public setRunPanelOpenState(open: boolean): void {
+    this.feedToggleBtn.classList.toggle('is-active', open);
+    this.feedToggleBtn.setAttribute('aria-pressed', String(open));
+  }
+
+  public setRunContext(
+    view: DerivedRunView | null,
+    playback: RunPlaybackState | null,
+    memory: MemoryResponse | null,
+    roster: ColleagueProfile[]
+  ): void {
+    this.latestRunView = view;
+    this.latestPlayback = playback;
+    this.latestMemory = memory;
+    this.latestRoster = roster;
+
+    if (view) {
+      this.runPickerLabelEl.textContent = view.summary.id;
+      this.runPickerDotEl.className = 'status-dot';
+      if (playback?.mode === 'live' && playback.connected) {
+        this.runPickerDotEl.classList.add('is-live');
+      } else if (view.summary.success === true) {
+        this.runPickerDotEl.classList.add('is-pass');
+      } else if (view.summary.success === false) {
+        this.runPickerDotEl.classList.add('is-fail');
+      } else {
+        this.runPickerDotEl.classList.add('is-warn');
+      }
+    } else {
+      this.runPickerLabelEl.textContent = 'Select Run…';
+      this.runPickerDotEl.className = 'status-dot';
+    }
+  }
+
+  public setInspectorTab(tab: InspectorTab): void {
+    this.activeInspectorTab = tab;
+    for (const [id, btn] of this.inspectorTabBtns) {
+      btn.classList.toggle('is-active', id === tab);
+    }
+    this.inspectorOverviewPaneEl.classList.toggle('is-hidden-el', tab !== 'overview');
+    this.inspectorBrainPaneEl.classList.toggle('is-hidden-el', tab !== 'brain');
+    this.inspectorMemoryPaneEl.classList.toggle('is-hidden-el', tab !== 'memory');
+    this.inspectorEditPaneEl.classList.toggle('is-hidden-el', tab !== 'edit');
+    this.inspectorCardEl.classList.toggle('is-wide-tab', tab !== 'overview');
+    this.lastBrainSig = '';
+    this.lastMemorySig = '';
+    this.lastEditProfileSig = '';
   }
 
   public setNavHintDismissed(): void {
@@ -705,6 +932,8 @@ export class StudioHud {
 
     const handle: RosterPillHandle = {
       btn,
+      swatchEl: swatch,
+      nameEl,
       badgeEl,
       lastBadgeText: 'idle',
       lastBadgeTone: 'idle',
@@ -735,23 +964,36 @@ export class StudioHud {
       this.zoomFitBtn.classList.toggle('is-at-fit', cameraState.isDefaultView);
     }
 
-    if (this.lastPaused !== snapshot.paused) {
-      this.lastPaused = snapshot.paused;
-      this.pauseBtn.classList.toggle('is-paused', snapshot.paused);
-      this.pauseBtn.setAttribute('aria-pressed', String(snapshot.paused));
-      this.pauseIconSlot.replaceChildren(createPixelIcon(snapshot.paused ? 'play' : 'pause'));
-      this.pauseLabelEl.textContent = snapshot.paused ? 'Play' : 'Pause';
-      this.pausedBannerEl.classList.toggle('is-visible', snapshot.paused);
+    const effectivePaused =
+      this.studioMode === 'runs' && this.latestPlayback ? this.latestPlayback.paused : snapshot.paused;
+    const effectiveSpeed =
+      this.studioMode === 'runs' && this.latestPlayback ? this.latestPlayback.speed : snapshot.speed;
+
+    if (this.lastPaused !== effectivePaused) {
+      this.lastPaused = effectivePaused;
+      this.pauseBtn.classList.toggle('is-paused', effectivePaused);
+      this.pauseBtn.setAttribute('aria-pressed', String(effectivePaused));
+      this.pauseIconSlot.replaceChildren(createPixelIcon(effectivePaused ? 'play' : 'pause'));
+      this.pauseLabelEl.textContent = effectivePaused ? 'Play' : 'Pause';
+      this.pausedBannerEl.classList.toggle('is-visible', effectivePaused);
     }
 
-    if (this.lastSpeed !== snapshot.speed) {
-      this.lastSpeed = snapshot.speed;
-      this.speedBtn.textContent = `${snapshot.speed}×`;
-      this.speedBtn.classList.toggle('is-fast', snapshot.speed > 1);
+    if (this.lastSpeed !== effectiveSpeed) {
+      this.lastSpeed = effectiveSpeed;
+      this.speedBtn.textContent = `${effectiveSpeed}×`;
+      this.speedBtn.classList.toggle('is-fast', effectiveSpeed > 1);
     }
   }
 
   private syncRoster(snapshot: SceneSnapshot): void {
+    const activeIds = new Set(snapshot.ducks.map((d) => d.id));
+    for (const [pid, handle] of this.rosterPills) {
+      if (!activeIds.has(pid)) {
+        handle.btn.remove();
+        this.rosterPills.delete(pid);
+      }
+    }
+
     for (let i = 0; i < snapshot.ducks.length; i++) {
       const duck = snapshot.ducks[i];
       if (!duck) continue;
@@ -759,6 +1001,12 @@ export class StudioHud {
       let handle = this.rosterPills.get(duck.id);
       if (!handle) {
         handle = this.createRosterPill(duck.profile);
+      } else {
+        if (handle.nameEl.textContent !== duck.profile.shortName) {
+          handle.nameEl.textContent = duck.profile.shortName;
+        }
+        handle.swatchEl.style.background = duck.profile.accentHex;
+        handle.btn.title = `${duck.profile.name} — ${duck.profile.roleLabel}`;
       }
 
       const badge = getActivityBadge(duck);
@@ -823,8 +1071,9 @@ export class StudioHud {
     }
 
     const profile = selectedDuck.profile;
-    if (this.lastInspectedProfileId !== profile.id) {
-      this.lastInspectedProfileId = profile.id;
+    const profileSig = `${profile.id}|${profile.name}|${profile.roleLabel}|${profile.model}|${profile.personaSummary}|${profile.accentHex}`;
+    if (this.lastInspectedProfileSig !== profileSig) {
+      this.lastInspectedProfileSig = profileSig;
       this.inspectorCardEl.style.setProperty('--duck-accent', profile.accentHex);
       this.inspectorNameEl.textContent = profile.name;
       this.inspectorRoleEl.textContent = profile.roleLabel;
@@ -853,7 +1102,9 @@ export class StudioHud {
       this.inspectorStatusEl.textContent = statusText;
     }
 
-    if (
+    if (this.studioMode === 'runs') {
+      this.syncRunAgentSummary(profile.id);
+    } else if (
       this.lastInspectorManual !== selectedDuck.manualOverride ||
       this.lastInspectorGoal !== selectedDuck.goal
     ) {
@@ -878,8 +1129,234 @@ export class StudioHud {
 
     this.syncActivityLog(selectedDuck.activityLog);
 
-    const asset = getAsset(profile.assetUrl);
-    this.inspectorCanvas.render(asset, selectedDuck);
+    if (this.activeInspectorTab === 'overview') {
+      const asset = getAsset(profile.assetUrl);
+      this.inspectorCanvas.render(asset, selectedDuck);
+    } else if (this.activeInspectorTab === 'brain') {
+      this.syncAgentBrainTab(profile.id);
+    } else if (this.activeInspectorTab === 'memory') {
+      this.syncAgentMemoryTab(profile.id);
+    } else if (this.activeInspectorTab === 'edit') {
+      this.syncAgentEditTab(profile);
+    }
+  }
+
+  private syncRunAgentSummary(agentId: string): void {
+    const v = this.latestRunView;
+    const ownedTasks = v ? v.tasks.filter((t) => t.owner === agentId) : [];
+    const activeTid = v?.agentCurrentTask[agentId] ?? null;
+    const agentTok = v?.usage?.by_agent?.[agentId]?.total_tokens ?? 0;
+    const entriesCount = v ? v.brainEntries.filter((e) => e.agentId === agentId).length : 0;
+    const sig = `${v?.summary.id ?? ''}:${agentId}:${activeTid ?? ''}:${ownedTasks.map((t) => t.status).join(',')}:${agentTok}:${entriesCount}`;
+    if (sig === this.lastRunAgentSig) return;
+    this.lastRunAgentSig = sig;
+
+    this.runAgentBoxEl.textContent = '';
+    if (!v) {
+      this.runAgentBoxEl.append(createEl('p', 'studio-body-text', 'No run loaded yet.'));
+      return;
+    }
+
+    const head = createEl('div', 'run-agent-summary-row');
+    head.append(
+      createEl('span', undefined, activeTid ? `Active: ${activeTid}` : `Assigned: ${ownedTasks.length} task(s)`),
+      createEl('span', 'mono-badge', `${formatTokens(agentTok)} tok`)
+    );
+    this.runAgentBoxEl.append(head);
+
+    for (const t of ownedTasks) {
+      const row = createEl('div', 'run-agent-summary-row');
+      row.append(
+        createEl('span', 'studio-body-text', `${t.id}: ${t.description.slice(0, 70)}${t.description.length > 70 ? '…' : ''}`),
+        createEl('span', `mono-badge ${t.status === 'approved' || t.status === 'committed' ? 'is-pass' : t.status === 'failed' ? 'is-fail' : ''}`, t.status)
+      );
+      this.runAgentBoxEl.append(row);
+    }
+
+    const brainBtn = createEl('button', 'tactile-btn', `View Thinking & Outputs (${entriesCount})`);
+    brainBtn.type = 'button';
+    brainBtn.addEventListener('click', () => this.setInspectorTab('brain'));
+    this.runAgentBoxEl.append(brainBtn);
+  }
+
+  private syncAgentBrainTab(agentId: string): void {
+    const v = this.latestRunView;
+    const entries = v ? v.brainEntries.filter((e) => e.agentId === agentId) : [];
+    const sig = `${v?.summary.id ?? ''}:${agentId}:${this.brainFilter}:${entries.length}:${entries[entries.length - 1]?.id ?? ''}`;
+    if (sig === this.lastBrainSig) return;
+    this.lastBrainSig = sig;
+
+    this.inspectorBrainPaneEl.textContent = '';
+
+    const bar = createEl('div', 'filter-strip');
+    for (const opt of [
+      { id: 'all' as const, label: `All (${entries.length})` },
+      { id: 'thinking' as const, label: 'Thinking' },
+      { id: 'tools' as const, label: 'Tools' },
+      { id: 'output' as const, label: 'Output' },
+    ]) {
+      const btn = createEl('button', `filter-chip ${this.brainFilter === opt.id ? 'is-active' : ''}`, opt.label);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        this.brainFilter = opt.id;
+        this.lastBrainSig = '';
+        this.syncAgentBrainTab(agentId);
+      });
+      bar.append(btn);
+    }
+
+    const wideBtn = createEl('button', 'tactile-btn', 'Open Wide');
+    wideBtn.type = 'button';
+    wideBtn.style.marginLeft = 'auto';
+    wideBtn.addEventListener('click', () => this.callbacks.onOpenAgentInRunPanel(agentId));
+    bar.append(wideBtn);
+    this.inspectorBrainPaneEl.append(bar);
+
+    if (!v) {
+      this.inspectorBrainPaneEl.append(
+        createEl('p', 'studio-body-text', 'Switch to Runs mode and load a run to inspect thinking, tool calls, and LLM outputs.')
+      );
+      return;
+    }
+
+    const filtered = entries.filter((entry) => {
+      if (this.brainFilter === 'thinking') {
+        const th = entry.kind === 'worker_turn' ? entry.thinking : entry.reasoning;
+        return Boolean(th.trim());
+      }
+      if (this.brainFilter === 'tools') {
+        return entry.kind === 'worker_turn' && entry.toolCalls.length > 0;
+      }
+      if (this.brainFilter === 'output') {
+        const out = entry.kind === 'worker_turn' ? entry.text : entry.content;
+        return Boolean(out.trim());
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      this.inspectorBrainPaneEl.append(
+        createEl('p', 'studio-body-text', 'No brain traces recorded for this colleague up to the current timeline position.')
+      );
+      return;
+    }
+
+    const rosterById = new Map(this.latestRoster.map((p) => [p.id, p]));
+    for (const entry of filtered.slice(-40)) {
+      this.inspectorBrainPaneEl.append(
+        createBrainEntryCard(entry, {
+          rosterById,
+          expandThinking: this.brainFilter === 'thinking',
+          onSelectAgent: (id) => this.callbacks.onSelectDuck(id),
+          onLoadPrompt: this.callbacks.onLoadPrompt,
+        })
+      );
+    }
+  }
+
+  private syncAgentMemoryTab(agentId: string): void {
+    const m = this.latestMemory;
+    const snap = m?.by_agent?.[agentId];
+    const sig = `${m?.path ?? ''}:${m?.replay_until ?? ''}:${agentId}:${snap?.recollections.length ?? 0}:${snap?.relationships.length ?? 0}`;
+    if (sig === this.lastMemorySig) return;
+    this.lastMemorySig = sig;
+
+    this.inspectorMemoryPaneEl.textContent = '';
+    if (!this.backendOnline) {
+      this.inspectorMemoryPaneEl.append(createEl('p', 'studio-body-text', 'Connect to the backend server to inspect persistent colleague memory.'));
+      return;
+    }
+    const rosterById = new Map(this.latestRoster.map((p) => [p.id, p]));
+    if (m) {
+      this.inspectorMemoryPaneEl.append(
+        createEl('span', 'mono-badge', `Journal: ${m.name}${m.replay_until ? ` (≤#${m.replay_until})` : ''}`)
+      );
+    }
+    this.inspectorMemoryPaneEl.append(
+      renderAgentMemorySection(agentId, snap, rosterById, (id) => this.callbacks.onSelectDuck(id))
+    );
+  }
+
+  private syncAgentEditTab(profile: ColleagueProfile): void {
+    const sig = `${profile.id}|${profile.name}|${profile.role}|${profile.model}|${profile.specialties.join(',')}|${(profile.personaPrompt ?? []).join('\n')}`;
+    if (sig === this.lastEditProfileSig) return;
+    this.lastEditProfileSig = sig;
+
+    this.inspectorEditPaneEl.textContent = '';
+    const card = createEl('div', 'studio-card');
+    card.append(createEl('div', 'studio-card-title', `Edit ${profile.id} in config/agents.json`));
+
+    const fName = createEl('div', 'form-field');
+    fName.append(createEl('label', 'form-label', 'Name'));
+    const inName = createEl('input', 'studio-input');
+    inName.value = profile.name;
+    fName.append(inName);
+
+    const fRole = createEl('div', 'form-field');
+    fRole.append(createEl('label', 'form-label', 'Role'));
+    const selRole = createEl('select', 'studio-select');
+    for (const r of ['worker', 'team_lead', 'final_reviewer'] as const) {
+      const opt = createEl('option', undefined, r);
+      opt.value = r;
+      selRole.append(opt);
+    }
+    selRole.value = profile.role;
+    fRole.append(selRole);
+
+    const fModel = createEl('div', 'form-field');
+    fModel.append(createEl('label', 'form-label', 'Model'));
+    const inModel = createEl('input', 'studio-input');
+    inModel.value = profile.model;
+    fModel.append(inModel);
+
+    const fSpec = createEl('div', 'form-field');
+    fSpec.append(createEl('label', 'form-label', 'Specialties (comma-separated)'));
+    const inSpec = createEl('input', 'studio-input');
+    inSpec.value = profile.specialties.join(', ');
+    fSpec.append(inSpec);
+
+    const fPrompt = createEl('div', 'form-field');
+    fPrompt.append(createEl('label', 'form-label', 'Persona Prompt (one line per sentence)'));
+    const inPrompt = createEl('textarea', 'studio-textarea');
+    inPrompt.rows = 5;
+    inPrompt.value = (profile.personaPrompt && profile.personaPrompt.length > 0
+      ? profile.personaPrompt
+      : [profile.personaSummary]
+    ).join('\n');
+    fPrompt.append(inPrompt);
+
+    const feedbackEl = createEl('div', 'is-hidden-el');
+
+    const actions = createEl('div', 'filter-strip');
+    const saveBtn = createEl('button', 'tactile-btn is-active', 'Save');
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', async () => {
+      feedbackEl.className = 'is-hidden-el';
+      const updated: ApiAgentProfile = {
+        id: profile.id,
+        name: inName.value.trim(),
+        role: selRole.value as AgentRole,
+        model: inModel.value.trim(),
+        specialties: inSpec.value.split(',').map((s) => s.trim()).filter(Boolean),
+        persona_prompt: inPrompt.value.split('\n').map((s) => s.trim()).filter(Boolean),
+      };
+      try {
+        await this.callbacks.onSaveAgentProfile(updated);
+        feedbackEl.className = 'success-banner';
+        feedbackEl.textContent = 'Saved to config/agents.json!';
+      } catch (err) {
+        feedbackEl.className = 'error-banner';
+        feedbackEl.textContent = err instanceof Error ? err.message : 'Save failed';
+      }
+    });
+
+    const fullBtn = createEl('button', 'tactile-btn', 'Full Team Editor');
+    fullBtn.type = 'button';
+    fullBtn.addEventListener('click', () => this.callbacks.onOpenRosterModal());
+
+    actions.append(saveBtn, fullBtn);
+    card.append(fName, fRole, fModel, fSpec, fPrompt, feedbackEl, actions);
+    this.inspectorEditPaneEl.append(card);
   }
 
   private syncActivityLog(log: string[]): void {
@@ -908,8 +1385,17 @@ export class StudioHud {
 
   private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape') return;
+    if (document.querySelector('.studio-modal-backdrop.is-open')) return;
     const target = e.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
     if (this.currentSelectedId !== null) {
       this.callbacks.onSelectDuck(null);
     }

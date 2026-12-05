@@ -444,6 +444,51 @@ export class RunDirector {
               entry.attempt.handoff = step.handoff ?? null;
             }
           }
+          if (!this.behindLive && !this.paused && entry.attempt.agent_id) {
+            const aid = entry.attempt.agent_id;
+            const tid = entry.attempt.task_id;
+            if (step.type === 'assistant_turn' && step.thinking?.trim()) {
+              this.sim.applyBackendDuckState(aid, {
+                status: 'coding',
+                goalLabel: tid ? `Coding ${tid}` : 'Coding',
+                statusLine: `Turn ${step.turn ?? '?'} · Thinking: ${shortSnippet(step.thinking, 64)}`,
+                bubble: { kind: 'think', text: tid || 'Think' },
+                targetSpot: 'desk',
+              });
+            } else if (step.type === 'tool_start') {
+              const tName = step.toolName || 'tool';
+              const argPreview =
+                step.args && typeof step.args === 'object'
+                  ? ((step.args as Record<string, unknown>).path ??
+                    (step.args as Record<string, unknown>).command ??
+                    (step.args as Record<string, unknown>).to ??
+                    '')
+                  : '';
+              this.sim.applyBackendDuckState(aid, {
+                status: 'coding',
+                goalLabel: tid ? `Coding ${tid}` : 'Coding',
+                statusLine: `${tName}${argPreview ? `: ${shortSnippet(String(argPreview), 56)}` : ''}`,
+                bubble: { kind: tName === 'send_message' ? 'talk' : 'code', text: tName },
+                targetSpot: 'desk',
+              });
+            } else if (step.type === 'tool_end' && step.isError) {
+              this.sim.applyBackendDuckState(aid, {
+                status: 'coding',
+                goalLabel: tid ? `Coding ${tid}` : 'Coding',
+                statusLine: `${step.toolName || 'tool'} error: ${shortSnippet(step.resultText ?? '', 56)}`,
+                bubble: { kind: 'fail', text: 'Err' },
+                targetSpot: 'desk',
+              });
+            } else if (step.type === 'loop_redirect' || step.type === 'loop_handoff') {
+              this.sim.applyBackendDuckState(aid, {
+                status: 'coding',
+                goalLabel: tid ? `Coding ${tid}` : 'Coding',
+                statusLine: step.reason ? shortSnippet(step.reason, 72) : 'Loop steering triggered',
+                bubble: { kind: 'angry', text: 'Loop!' },
+                targetSpot: 'desk',
+              });
+            }
+          }
           this.recomputeDerivedView();
           this.notify();
         },

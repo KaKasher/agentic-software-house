@@ -1,8 +1,10 @@
 import './styles/studio.css';
+import './styles/backend-ui.css';
 
+import { StudioApiClient } from './api/studioClient';
 import { StudioAudio, type WorldSpatialProjector } from './audio/studioAudio';
 import { ASSET_URLS } from './data/floorplan';
-import { COLLEAGUE_ROSTER } from './data/roster';
+import { BASE_DUCK_ASSET_URL, COLLEAGUE_ROSTER, mergeRosterFromBackend } from './data/roster';
 import { CameraViewport, type CameraViewState } from './engine/cameraViewport';
 import {
   STUDIO_CANVAS_H,
@@ -10,15 +12,21 @@ import {
   SceneCompositor,
 } from './engine/sceneCompositor';
 import { VoxelAssetStore } from './engine/voxelLoader';
+import { RunDirector } from './sim/runDirector';
 import { SandboxSimulation } from './sim/sandboxSim';
+import type { ApiAgentProfile, RunPlaybackState } from './types/backend';
 import type {
   CameraPreset,
   DuckCommand,
   FloorStyle,
   ScenarioPreset,
   SceneSnapshot,
+  StudioMode,
 } from './types/studio';
-import { StudioHud } from './ui/hud';
+import { StudioHud, type InspectorTab } from './ui/hud';
+import { StudioModals, type ModalKind } from './ui/modals';
+import { RunPanel, type RunPanelTab } from './ui/runPanel';
+import { TimelineBar } from './ui/timelineBar';
 
 const SPEED_STEPS = [1, 2, 0.5] as const;
 const DRAG_THRESHOLD_PX = 5;
@@ -31,6 +39,18 @@ const CAMERA_KEY_MAP: Record<string, CameraPreset> = {
 
 interface DuckStudioDebugApi {
   isReady: () => boolean;
+  isBackendOnline: () => boolean;
+  getMode: () => StudioMode;
+  setMode: (mode: StudioMode) => Promise<void>;
+  loadRun: (runId: string) => Promise<void>;
+  seekRun: (seconds: number) => void;
+  stepRunEvent: (delta: -1 | 1) => void;
+  openRunPanel: (tab?: RunPanelTab) => void;
+  closeRunPanel: () => void;
+  openModal: (kind: Exclude<ModalKind, null>) => Promise<void>;
+  closeModal: () => void;
+  setInspectorTab: (tab: InspectorTab) => void;
+  getRunPlaybackState: () => RunPlaybackState | null;
   getSnapshot: () => SceneSnapshot;
   getCamera: () => CameraPreset;
   getCameraView: () => CameraViewState;
@@ -64,17 +84,22 @@ async function bootstrap(): Promise<void> {
     throw new Error('Duck Software House: missing #app mount element');
   }
 
+  const api = new StudioApiClient();
   const store = new VoxelAssetStore();
   const sim = new SandboxSimulation();
+  const director = new RunDirector(api, sim, COLLEAGUE_ROSTER);
   const camera = new CameraViewport(STUDIO_CANVAS_W, STUDIO_CANVAS_H, 540, 352);
   const audio = new StudioAudio();
 
   let speedIdx = 0;
   let ready = false;
+  let backendOnline = false;
+  let studioMode: StudioMode = 'sandbox';
   let compositor: SceneCompositor | null = null;
   let pointerOnCanvas = false;
   let lastPointerX = 0;
   let lastPointerY = 0;
+  let lastTimelineSyncSec = -1;
 
   const unlockAudioOnGesture = (): void => {
     audio.unlock();
@@ -144,7 +169,6 @@ async function bootstrap(): Promise<void> {
     if (playSfx && changed) {
       audio.playCameraSnap();
     }
-    // Keep followed duck centered after rotating 90 degrees
     const followId = camera.getFollowingDuckId();
     if (followId) {
       const pos = getDuckWorldBufPos(followId);
@@ -176,7 +200,232 @@ async function bootstrap(): Promise<void> {
     hud.setMuted(muted);
   };
 
+  let runPanel: RunPanel;
+  let timelineBar: TimelineBar;
+  let modals: StudioModals;
+
+  const openRunPanelSafe = (open: boolean, tab?: RunPanelTab, agentFilter?: string): void => {
+    if (open && window.innerWidth < 1024) {
+      sim.setSelectedDuck(null);
+      camera.setFollowingDuckId(null);
+    }
+    if (tab !== undefined) {
+      runPanel.setTab(tab, { agentFilter });
+    }
+    runPanel.setOpen(open);
+    hud.setRunPanelOpenState(runPanel.getIsOpen());
+    if (open) {
+      runPanel.update(
+        director.getDerivedView(),
+        director.getPlaybackState(),
+        director.getRosterProfiles(),
+        director.getMemory(),
+        director.getMemorySelection()
+      );
+    }
+    syncNow();
+  };
+
+  const selectDuckSafe = (duckId: string | null, fromRoster = false): void => {
+    const current = sim.getSnapshot().selectedDuckId;
+    const wasOpen = current !== null;
+
+    if (duckId === null) {
+      sim.setSelectedDuck(null);
+      camera.setFollowingDuckId(null);
+      audio.playSelectDuck(null, wasOpen);
+      syncNow();
+      return;
+    }
+
+    if (fromRoster && current === duckId) {
+      sim.setSelectedDuck(null);
+      camera.setFollowingDuckId(null);
+      audio.playSelectDuck(null, wasOpen);
+    } else {
+      if (window.innerWidth < 1024 && runPanel.getIsOpen()) {
+        runPanel.setOpen(false);
+        hud.setRunPanelOpenState(false);
+      }
+      sim.setSelectedDuck(duckId);
+      if (camera.getFollowingDuckId() && camera.getFollowingDuckId() !== duckId) {
+        camera.setFollowingDuckId(duckId);
+      }
+      const pos = getDuckWorldBufPos(duckId);
+      if (pos && (fromRoster || camera.zoom > camera.getFitZoom() * 1.15)) {
+        camera.focusWorldPoint(pos.sx, pos.sy, 0, true);
+      }
+      audio.playSelectDuck(duckId, wasOpen);
+    }
+    syncNow();
+  };
+
+  const togglePauseForCurrentMode = (): void => {
+    if (studioMode === 'runs' && director.isActive()) {
+      const pb = director.getPlaybackState();
+      const nextPaused = !(pb?.paused ?? false);
+      director.setPaused(nextPaused);
+      audio.playPauseToggle(nextPaused);
+      syncNow();
+      return;
+    }
+    const nextPaused = !sim.getSnapshot().paused;
+    sim.setPaused(nextPaused);
+    audio.playPauseToggle(nextPaused);
+    syncNow();
+  };
+
+  const cycleSpeedForCurrentMode = (): void => {
+    if (studioMode === 'runs' && director.isActive()) {
+      const nextSpeed = director.cycleSpeed();
+      audio.playSpeedCycle(nextSpeed);
+      syncNow();
+      return;
+    }
+    speedIdx = (speedIdx + 1) % SPEED_STEPS.length;
+    const nextSpeed = SPEED_STEPS[speedIdx];
+    sim.setSpeed(nextSpeed);
+    audio.playSpeedCycle(nextSpeed);
+    syncNow();
+  };
+
+  const applyRosterProfiles = (apiProfiles: ApiAgentProfile[]): void => {
+    const merged = mergeRosterFromBackend(apiProfiles);
+    director.setRosterProfiles(merged);
+    hud.setRunContext(
+      director.getDerivedView(),
+      director.getPlaybackState(),
+      director.getMemory(),
+      merged
+    );
+    runPanel.update(
+      director.getDerivedView(),
+      director.getPlaybackState(),
+      merged,
+      director.getMemory(),
+      director.getMemorySelection()
+    );
+    syncNow();
+  };
+
+  const probeBackend = async (): Promise<boolean> => {
+    try {
+      await api.health(2500);
+      backendOnline = true;
+      hud.setBackendOnline(true);
+      const [rosterRes, memRes] = await Promise.all([
+        api.getRoster().catch(() => null),
+        api.getMemory().catch(() => null),
+      ]);
+      if (rosterRes) {
+        applyRosterProfiles(rosterRes.profiles);
+      }
+      if (memRes) {
+        hud.setRunContext(
+          director.getDerivedView(),
+          director.getPlaybackState(),
+          memRes,
+          director.getRosterProfiles()
+        );
+      }
+      return true;
+    } catch {
+      backendOnline = false;
+      hud.setBackendOnline(false);
+      return false;
+    }
+  };
+
+  const switchMode = async (nextMode: StudioMode, targetRunId?: string): Promise<void> => {
+    if (nextMode === 'sandbox') {
+      studioMode = 'sandbox';
+      director.deactivate();
+      hud.setStudioMode('sandbox');
+      openRunPanelSafe(false);
+      timelineBar.setVisible(false);
+      const snap = sim.getSnapshot();
+      audio.syncSilentSnapshot(snap);
+      syncNow(snap);
+      return;
+    }
+
+    if (!backendOnline) {
+      const ok = await probeBackend();
+      if (!ok) {
+        return;
+      }
+    }
+
+    studioMode = 'runs';
+    hud.setStudioMode('runs');
+
+    const desiredRun = targetRunId ?? director.getLastRunId();
+    if (desiredRun) {
+      await director.loadRun(desiredRun);
+      if (window.innerWidth >= 1024) {
+        openRunPanelSafe(true);
+      }
+      return;
+    }
+
+    try {
+      const res = await api.listRuns();
+      const preferred =
+        res.active_run_id ??
+        res.runs.find((r) => r.has_events)?.id ??
+        res.runs[0]?.id ??
+        null;
+      if (preferred) {
+        await director.loadRun(preferred);
+        if (window.innerWidth >= 1024) {
+          openRunPanelSafe(true);
+        }
+      } else {
+        await modals.open('runs');
+      }
+    } catch {
+      await modals.open('runs');
+    }
+  };
+
   const hud = new StudioHud(mountEl, {
+    onModeChange: (mode) => {
+      void switchMode(mode);
+    },
+    onOpenRunsModal: () => {
+      void modals.open('runs');
+    },
+    onOpenLaunchModal: () => {
+      void modals.open('launch');
+    },
+    onOpenRosterModal: () => {
+      void modals.open('roster');
+    },
+    onToggleRunPanel: () => {
+      openRunPanelSafe(!runPanel.getIsOpen());
+    },
+    onRetryBackend: () => {
+      void probeBackend();
+    },
+    onOpenAgentInRunPanel: (agentId) => {
+      openRunPanelSafe(true, 'brains', agentId);
+    },
+    onLoadPrompt: async (seq) => {
+      const full = await director.fetchLlmPrompt(seq);
+      return full?.messages ?? null;
+    },
+    onSaveAgentProfile: async (updated) => {
+      const current = await api.getRoster();
+      const idx = current.profiles.findIndex((p) => p.id === updated.id);
+      const nextProfiles = [...current.profiles];
+      if (idx >= 0) {
+        nextProfiles[idx] = updated;
+      } else {
+        nextProfiles.push(updated);
+      }
+      const saved = await api.saveRoster(nextProfiles);
+      applyRosterProfiles(saved.profiles);
+    },
     onScenarioChange: (preset) => {
       audio.playScenario(preset);
       sim.setScenario(preset);
@@ -199,52 +448,10 @@ async function bootstrap(): Promise<void> {
       audio.playZoom(0, false);
       syncNow();
     },
-    onTogglePause: () => {
-      const nextPaused = !sim.getSnapshot().paused;
-      sim.setPaused(nextPaused);
-      audio.playPauseToggle(nextPaused);
-      syncNow();
-    },
-    onCycleSpeed: () => {
-      speedIdx = (speedIdx + 1) % SPEED_STEPS.length;
-      const nextSpeed = SPEED_STEPS[speedIdx];
-      sim.setSpeed(nextSpeed);
-      audio.playSpeedCycle(nextSpeed);
-      syncNow();
-    },
-    onToggleMute: () => {
-      toggleMute();
-    },
-    onSelectDuck: (duckId, fromRoster) => {
-      const current = sim.getSnapshot().selectedDuckId;
-      const wasOpen = current !== null;
-
-      if (duckId === null) {
-        sim.setSelectedDuck(null);
-        camera.setFollowingDuckId(null);
-        audio.playSelectDuck(null, wasOpen);
-        syncNow();
-        return;
-      }
-
-      if (fromRoster && current === duckId) {
-        sim.setSelectedDuck(null);
-        camera.setFollowingDuckId(null);
-        audio.playSelectDuck(null, wasOpen);
-      } else {
-        sim.setSelectedDuck(duckId);
-        if (camera.getFollowingDuckId() && camera.getFollowingDuckId() !== duckId) {
-          camera.setFollowingDuckId(duckId);
-        }
-        // If zoomed in or selected from the roster dock, glide smoothly to frame the duck
-        const pos = getDuckWorldBufPos(duckId);
-        if (pos && (fromRoster || camera.zoom > camera.getFitZoom() * 1.15)) {
-          camera.focusWorldPoint(pos.sx, pos.sy, 0, true);
-        }
-        audio.playSelectDuck(duckId, wasOpen);
-      }
-      syncNow();
-    },
+    onTogglePause: togglePauseForCurrentMode,
+    onCycleSpeed: cycleSpeedForCurrentMode,
+    onToggleMute: toggleMute,
+    onSelectDuck: selectDuckSafe,
     onToggleFollow: (duckId) => {
       hud.setNavHintDismissed();
       if (camera.getFollowingDuckId() === duckId) {
@@ -273,6 +480,62 @@ async function bootstrap(): Promise<void> {
     },
   });
   hud.setMuted(audio.isMuted());
+
+  runPanel = new RunPanel(hud.getHudLayer(), api, {
+    onClose: () => openRunPanelSafe(false),
+    onSelectAgent: (agentId) => selectDuckSafe(agentId, false),
+    onSeekSeconds: (sec) => director.seekToSeconds(sec),
+    onToggleBrainSync: () => {
+      const pb = director.getPlaybackState();
+      director.setBrainSyncToTimeline(!(pb?.brainSyncToTimeline ?? true));
+    },
+    onLoadPrompt: async (seq) => {
+      const full = await director.fetchLlmPrompt(seq);
+      return full?.messages ?? null;
+    },
+    onSelectMemoryJournal: (journal, replayUntil) => {
+      void director.loadMemoryJournal(journal || null, replayUntil);
+    },
+  });
+
+  timelineBar = new TimelineBar(hud.getHudLayer(), {
+    onTogglePause: togglePauseForCurrentMode,
+    onCycleSpeed: cycleSpeedForCurrentMode,
+    onStepEvent: (delta) => director.stepEvent(delta),
+    onSeekSeconds: (sec) => director.seekToSeconds(sec),
+    onJumpToLive: () => director.jumpToLive(),
+    onStopRun: () => {
+      const runId = director.getPlaybackState()?.runId;
+      if (runId) {
+        void api.stopRun(runId).catch(() => undefined);
+      }
+    },
+  });
+
+  modals = new StudioModals(hud.getRootElement(), api, {
+    onSelectRun: (runId) => {
+      void switchMode('runs', runId);
+    },
+    onRunStarted: (runId) => {
+      void switchMode('runs', runId).then(() => {
+        openRunPanelSafe(true, 'feed');
+      });
+    },
+    onRosterUpdated: (profiles) => {
+      applyRosterProfiles(profiles);
+    },
+  });
+
+  director.subscribe(() => {
+    const view = director.getDerivedView();
+    const pb = director.getPlaybackState();
+    const mem = director.getMemory();
+    const roster = director.getRosterProfiles();
+    hud.setRunContext(view, pb, mem, roster);
+    runPanel.update(view, pb, roster, mem, director.getMemorySelection());
+    timelineBar.sync(pb, view?.markers ?? []);
+    syncNow();
+  });
 
   const officeCanvas = hud.getOfficeCanvas();
   compositor = new SceneCompositor(officeCanvas, store, camera);
@@ -310,7 +573,6 @@ async function bootstrap(): Promise<void> {
       prevY = e.clientY;
       isDragging = false;
     } else if (activePointers.size === 2) {
-      // Transition cleanly into two-finger pinch zoom
       isDragging = true;
       suppressNextClick = true;
       const pts = Array.from(activePointers.values());
@@ -401,46 +663,34 @@ async function bootstrap(): Promise<void> {
       return;
     }
     if (!ready || !compositor) return;
-    const prevSelected = sim.getSnapshot().selectedDuckId;
-    const wasOpen = prevSelected !== null;
     const hit = compositor.hitTest(e.clientX, e.clientY);
     if (hit.kind === 'duck' && hit.id) {
-      sim.setSelectedDuck(hit.id);
-      if (camera.getFollowingDuckId() && camera.getFollowingDuckId() !== hit.id) {
-        camera.setFollowingDuckId(hit.id);
-      }
-      audio.playSelectDuck(hit.id, wasOpen);
+      selectDuckSafe(hit.id, false);
     } else {
-      sim.setSelectedDuck(null);
-      camera.setFollowingDuckId(null);
-      if (wasOpen) {
-        audio.playSelectDuck(null, true);
-      }
+      selectDuckSafe(null, false);
     }
-    syncNow();
   });
 
-  // Double-click a duck to zoom in & follow; double-click empty floor to reset view
   officeCanvas.addEventListener('dblclick', (e: MouseEvent) => {
     if (!ready || !compositor) return;
     const hit = compositor.hitTest(e.clientX, e.clientY);
     if (hit.kind === 'duck' && hit.id) {
       hud.setNavHintDismissed();
-      sim.setSelectedDuck(hit.id);
+      selectDuckSafe(hit.id, false);
       camera.setFollowingDuckId(hit.id);
       const pos = getDuckWorldBufPos(hit.id);
       if (pos) {
         camera.updateFollowTarget(pos.sx, pos.sy, true);
       }
       audio.playFollowToggle(true);
+      syncNow();
     } else {
       camera.resetView(false);
       audio.playZoom(0, false);
+      syncNow();
     }
-    syncNow();
   });
 
-  // Smooth cursor-centered mouse wheel & trackpad pinch zoom
   officeCanvas.addEventListener(
     'wheel',
     (e: WheelEvent) => {
@@ -458,14 +708,22 @@ async function bootstrap(): Promise<void> {
     { passive: false }
   );
 
-  // Studio keyboard shortcuts (1-4 camera angles, +/- zoom, 0 fit, F follow, Space pause, M mute)
+  // Studio keyboard shortcuts (1-4 camera angles, +/- zoom, 0 fit, F follow, Space pause, M mute, Esc modal)
   window.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && modals.isOpen()) {
+      e.preventDefault();
+      modals.close();
+      return;
+    }
+    if (modals.isOpen()) return;
+
     const target = e.target as HTMLElement | null;
     if (
       target &&
       (target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
-        target.tagName === 'SELECT')
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
     ) {
       return;
     }
@@ -519,16 +777,28 @@ async function bootstrap(): Promise<void> {
     }
     if (e.code === 'Space' && (!target || target === document.body)) {
       e.preventDefault();
-      const nextPaused = !sim.getSnapshot().paused;
-      sim.setPaused(nextPaused);
-      audio.playPauseToggle(nextPaused);
-      syncNow();
+      togglePauseForCurrentMode();
     }
   });
 
   // Expose debug API for inspection & headless Chromium verification
   window.__duckStudio = {
     isReady: () => ready,
+    isBackendOnline: () => backendOnline,
+    getMode: () => studioMode,
+    setMode: (mode) => switchMode(mode),
+    loadRun: (runId) => switchMode('runs', runId),
+    seekRun: (seconds) => director.seekToSeconds(seconds),
+    stepRunEvent: (delta) => director.stepEvent(delta),
+    openRunPanel: (tab) => openRunPanelSafe(true, tab),
+    closeRunPanel: () => openRunPanelSafe(false),
+    openModal: (kind) => modals.open(kind),
+    closeModal: () => modals.close(),
+    setInspectorTab: (tab) => {
+      hud.setInspectorTab(tab);
+      syncNow();
+    },
+    getRunPlaybackState: () => director.getPlaybackState(),
     getSnapshot: () => sim.getSnapshot(),
     getCamera: () => compositor?.getCameraPreset() ?? 'se',
     getCameraView: () => camera.getState(),
@@ -569,11 +839,7 @@ async function bootstrap(): Promise<void> {
       syncNow();
     },
     selectDuck: (duckId) => {
-      sim.setSelectedDuck(duckId);
-      if (!duckId) camera.setFollowingDuckId(null);
-      const snap = sim.getSnapshot();
-      audio.syncSilentSnapshot(snap);
-      syncNow(snap);
+      selectDuckSafe(duckId, false);
     },
     commandDuck: (duckId, cmd) => {
       sim.commandDuck(duckId, cmd);
@@ -582,13 +848,21 @@ async function bootstrap(): Promise<void> {
       syncNow(snap);
     },
     setPaused: (paused) => {
-      sim.setPaused(paused);
+      if (studioMode === 'runs' && director.isActive()) {
+        director.setPaused(paused);
+      } else {
+        sim.setPaused(paused);
+      }
       syncNow();
     },
     setSpeed: (speed) => {
-      sim.setSpeed(speed);
-      const found = SPEED_STEPS.indexOf(speed as (typeof SPEED_STEPS)[number]);
-      if (found >= 0) speedIdx = found;
+      if (studioMode === 'runs' && director.isActive()) {
+        director.setSpeed(speed);
+      } else {
+        sim.setSpeed(speed);
+        const found = SPEED_STEPS.indexOf(speed as (typeof SPEED_STEPS)[number]);
+        if (found >= 0) speedIdx = found;
+      }
       syncNow();
     },
     isMuted: () => audio.isMuted(),
@@ -604,6 +878,9 @@ async function bootstrap(): Promise<void> {
       let rem = Math.max(0, seconds);
       while (rem > 0) {
         const dt = Math.min(step, rem);
+        if (studioMode === 'runs') {
+          director.tick(dt);
+        }
         sim.update(dt);
         const followId = camera.getFollowingDuckId();
         if (followId) {
@@ -629,11 +906,12 @@ async function bootstrap(): Promise<void> {
     },
   };
 
-  // Load all 20 unique voxel assets (14 office/env assets + 6 colleague ducks)
+  // Load all voxel assets including base duck fallback for dynamically added colleagues
   const assetUrls = Array.from(
     new Set<string>([
       ...Object.values(ASSET_URLS),
       ...COLLEAGUE_ROSTER.map((c) => c.assetUrl),
+      BASE_DUCK_ASSET_URL,
     ])
   );
 
@@ -642,7 +920,6 @@ async function bootstrap(): Promise<void> {
     hud.setLoading(loaded, total, false);
   });
 
-  // Bake default native 1.0x Iso SE camera preset before revealing the studio
   compositor.bakeCameraPreset('se');
   ready = true;
   hud.setLoading(assetUrls.length, assetUrls.length, true);
@@ -650,12 +927,28 @@ async function bootstrap(): Promise<void> {
   audio.syncSilentSnapshot(initialSnap);
   syncNow(initialSnap);
 
+  // Probe backend non-blockingly and auto-open ?run=<id> if provided
+  const urlRun = new URLSearchParams(window.location.search).get('run');
+  void probeBackend().then((online) => {
+    if (online && urlRun) {
+      void switchMode('runs', urlRun);
+    }
+  });
+
   // Main 60 FPS studio loop
   let lastFrameMs = performance.now();
   const tick = (nowMs: number): void => {
     const dtSec = Math.min(0.05, Math.max(0, (nowMs - lastFrameMs) / 1000));
     lastFrameMs = nowMs;
 
+    if (studioMode === 'runs') {
+      director.tick(dtSec);
+      const pb = director.getPlaybackState();
+      if (pb && Math.abs(pb.playheadSec - lastTimelineSyncSec) >= 0.12) {
+        lastTimelineSyncSec = pb.playheadSec;
+        timelineBar.sync(pb, director.getDerivedView()?.markers ?? []);
+      }
+    }
     sim.update(dtSec);
 
     const followId = camera.getFollowingDuckId();
