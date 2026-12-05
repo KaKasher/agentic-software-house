@@ -2,6 +2,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -462,6 +463,94 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 bad_timeout = run_worker(worktree, {**base_payload, 'exec_timeout_ms': 0})
                 self.assertEqual(bad_timeout.returncode, 1)
                 self.assertIn('exec_timeout_ms', json.loads(bad_timeout.stdout.splitlines()[-1])['error'])
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_bwrap_isolation_brief_and_stuck_detection(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            root = Path(temp)
+            worktree = root / 'worktree'
+            worktree.mkdir()
+            (worktree / 'pricing.py').write_text(SEED, encoding='utf-8')
+            (worktree / '.git').write_text('gitdir: /host/repo/.git/worktrees/pricing\n', encoding='utf-8')
+            outside = root / 'outside-secret.txt'
+            outside.write_text('TOP_SECRET', encoding='utf-8')
+
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                # 1. Brief forwarding + context_tokens reporting + bwrap worktree isolation
+                server.requests = []
+                bwrap_cmd = f'python3 -c "import os; print(os.path.exists({str(outside)!r}), repr(open(\'.git\').read()))"'
+                server.handler = lambda turn, _req: (
+                    ('tool', 'run_command', {'command': bwrap_cmd})
+                    if turn == 1 else ('text', 'Checked environment.')
+                )
+                proc = run_worker(worktree, {
+                    'task_id': 'pricing',
+                    'description': 'Check environment.',
+                    'brief': 'Build pricing module cleanly.',
+                    'feedback': [],
+                    'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('Build pricing module cleanly.', json.dumps(server.requests[0]['messages']))
+                res = json.loads(proc.stdout.splitlines()[-1])
+                self.assertGreater(res['context_tokens'], 0)
+                tool_out = server.requests[1]['messages'][-1]['content']
+                if shutil.which('bwrap'):
+                    probe = subprocess.run(
+                        ['bwrap', '--die-with-parent', '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',
+                         '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64', '--', '/bin/true'],
+                        capture_output=True,
+                    )
+                    if probe.returncode == 0:
+                        self.assertIn("False ''", tool_out)
+
+                # 2. Consecutive all-error turns on edit steer to write/read then abort
+                server.requests = []
+                server.handler = lambda turn, _req: (
+                    'tool', 'edit',
+                    {'path': 'pricing.py', 'edits': [{'oldText': f'MISSING_{turn}', 'newText': 'x'}]},
+                )
+                err_proc = run_worker(worktree, {
+                    'task_id': 'pricing',
+                    'description': 'Edit pricing.py.',
+                    'feedback': [],
+                    'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                    'max_turns': 10, 'error_redirect_after': 2, 'error_abort_after': 4,
+                })
+                self.assertEqual(err_proc.returncode, 1)
+                err_events = [json.loads(line) for line in err_proc.stdout.splitlines()]
+                self.assertEqual([e for e in err_events if e['type'] == 'loop_redirect'],
+                                 [{'type': 'loop_redirect', 'turn': 2, 'consecutive_error_turns': 2}])
+                self.assertIn('use write to rewrite the file cleanly', json.dumps(server.requests[2]['messages']))
+                self.assertEqual(err_events[-1]['turns'], 4)
+                self.assertIn('4 consecutive turns of failing tool calls (edit)', err_events[-1]['handoff'])
+
+                # 3. Prolonged turns without edit/write steer then abort even when outputs differ
+                server.requests = []
+                server.handler = lambda turn, _req: (
+                    'tool', 'run_command', {'command': f'python3 -c "print(\'probe-{turn}\')"'}
+                )
+                stall_proc = run_worker(worktree, {
+                    'task_id': 'pricing',
+                    'description': 'Implement pricing.py.',
+                    'feedback': [],
+                    'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                    'max_turns': 10, 'stall_redirect_after': 2, 'stall_abort_after': 4,
+                })
+                self.assertEqual(stall_proc.returncode, 1)
+                stall_events = [json.loads(line) for line in stall_proc.stdout.splitlines()]
+                self.assertEqual([e for e in stall_events if e['type'] == 'loop_redirect'],
+                                 [{'type': 'loop_redirect', 'turn': 2, 'turns_without_edit': 2}])
+                self.assertIn('without editing any files', json.dumps(server.requests[2]['messages']))
+                self.assertEqual(stall_events[-1]['turns'], 4)
+                self.assertIn('4 consecutive turns without editing any files', stall_events[-1]['handoff'])
             finally:
                 server.shutdown()
                 thread.join()

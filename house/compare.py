@@ -222,8 +222,10 @@ def main(argv=None):
         base_config = LiveConfig(
             planner=planner_ep, worker=worker_ep, check_command=check_cmd,
             check_timeout=args.check_timeout, peer_review=not args.no_peer_review,
+            peer_debate=not args.no_peer_debate,
             resolve_conflicts=not args.no_resolve_conflicts, resume_sessions=not args.no_resume,
             max_turns=args.pi_max_turns, max_workers=args.workers, office_chat=not args.no_office_chat,
+            allow_exec=not args.no_worker_exec, escalate_with_planner=args.escalate_with_planner,
         )
         for name, brief_text in briefs:
             pairs.append(run_pair(

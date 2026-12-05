@@ -25,13 +25,17 @@ _PHASE_TARGET = {
     'work': 'worker', 'peer_review': 'worker',
 }
 _PI_TOOL_INSTRUCTION = (
-    'Complete the task in the current Git worktree using ls, read, edit, and write, '
-    'verify your changes with read, and reply with a brief plain-text summary.'
+    'Complete the task in your isolated Git worktree (the current directory). '
+    'Use ls first; if the directory is empty, create new files directly here with write. '
+    'Use read to inspect files, edit or write to implement changes (use write if edit fails on '
+    'ambiguous matches), verify with read, and reply with a brief plain-text summary.'
 )
 _PI_TOOL_INSTRUCTION_EXEC = (
-    'Complete the task in the current Git worktree using ls, read, edit, and write, '
-    'verify your changes with read or run_command (to run code or tests), '
-    'and reply with a brief plain-text summary.'
+    'Complete the task in your isolated Git worktree (the current directory). '
+    'Use ls first; if the directory is empty, create new files directly here with write. '
+    'Use read to inspect files, edit or write to implement changes (use write if edit fails on '
+    'ambiguous matches), verify with read or run_command (use python3 and stdlib unittest if '
+    'pytest is unavailable), and reply with a brief plain-text summary.'
 )
 _ENV_FAILURE_MARKERS = ('Pi dependency unavailable', 'No such file or directory', 'Permission denied')
 
@@ -350,7 +354,7 @@ class LiveBackend:
             with self._using_status(recipient_id, 'talking'):
                 return chat_text(
                     self.config.worker, messages,
-                    max_tokens=min(1024, self.config.worker.max_tokens),
+                    max_tokens=self.config.worker.max_tokens,
                     on_usage=self._usage('office_chat', recipient_id),
                 )
         except LLMError:
@@ -448,6 +452,7 @@ class LiveBackend:
                 attempt = self.runner.run(
                     task, path, feedback, system_prompt=system_prompt,
                     agent_id=worker.id, office_url=office_url, teammates=teammates,
+                    brief=self._brief[:2000] if self._brief else None,
                 )
         except WorkerFailure as error:
             attempt = getattr(error, 'attempt', None)
@@ -628,7 +633,7 @@ class LiveBackend:
             with self._using_status(owner_id, 'talking'):
                 owner_reply = chat_text(
                     self.config.worker, owner_msgs,
-                    max_tokens=min(1024, self.config.worker.max_tokens),
+                    max_tokens=self.config.worker.max_tokens,
                     on_usage=self._usage('peer_debate', owner_id),
                 )
             post_turn(owner_id, reviewer.id, owner_reply)
@@ -690,9 +695,9 @@ class LiveBackend:
         def review_one(task_id: str) -> tuple[PeerComment, list[int]]:
             owner_id, task = owners_by_task.get(task_id), tasks_by_id.get(task_id)
             reviewer = reviewers_by_task[task_id]
-            diff = self.workspace.task_diff(task_id, commits[task_id])
+            diff = self.workspace.task_cumulative_diff(task_id, commits[task_id])
             if not diff.strip():
-                diff = self.workspace.task_cumulative_diff(task_id, commits[task_id])
+                diff = self.workspace.task_diff(task_id, commits[task_id])
             if not diff.strip():
                 return PeerComment(task_id, False, ['Task produced no file changes.'], reviewer_id=reviewer.id), []
             desc = task.description if task is not None else task_id

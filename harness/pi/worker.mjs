@@ -1,26 +1,31 @@
-import { spawn } from 'node:child_process';
-import { constants, createReadStream, existsSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { constants, createReadStream, existsSync, lstatSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-const DEFAULT_MAX_TURNS = 16;
+const DEFAULT_MAX_TURNS = 48;
 const DEFAULT_LOOP_REDIRECT_AFTER = 2;
 const DEFAULT_LOOP_ABORT_AFTER = 4;
+const DEFAULT_ERROR_REDIRECT_AFTER = 3;
+const DEFAULT_ERROR_ABORT_AFTER = 6;
+const DEFAULT_STALL_REDIRECT_AFTER = 8;
+const DEFAULT_STALL_ABORT_AFTER = 14;
 const DEFAULT_EXEC_TIMEOUT_MS = 20_000;
 const EXEC_STREAM_MAX_BYTES = 16 * 1024;
 const EXEC_OUTPUT_MAX_CHARS = 8_000;
 const OFFICE_TIMEOUT_MS = 30_000;
 const SYSTEM_PROMPT = [
-  'You are a coding agent completing a task in the current Git worktree.',
-  'Use ls to locate files and read to inspect the assigned source files.',
-  'Use edit or write to implement the task, then verify your changes with read.',
+  'You are a coding agent completing a task in your isolated Git worktree (the current directory).',
+  'Use ls to check existing files; if the directory is empty, this is a greenfield project — create new files directly here with write.',
+  'Use read to inspect files, edit or write to implement changes (use write if edit fails on ambiguous matches), and verify with read.',
   'Hand the task back to the orchestrator by replying with a brief plain-text summary.',
 ].join(' ');
 const SYSTEM_PROMPT_WITH_EXEC = [
-  'You are a coding agent completing a task in the current Git worktree.',
-  'Use ls to locate files and read to inspect the assigned source files.',
-  'Use edit or write to implement the task, then verify your changes with read or run_command (to run code or tests).',
+  'You are a coding agent completing a task in your isolated Git worktree (the current directory).',
+  'Use ls to check existing files; if the directory is empty, this is a greenfield project — create new files directly here with write.',
+  'Use read to inspect files, edit or write to implement changes (use write if edit fails on ambiguous matches),',
+  'and verify with read or run_command (use python3 and stdlib unittest if pytest is unavailable).',
   'Hand the task back to the orchestrator by replying with a brief plain-text summary.',
 ].join(' ');
 
@@ -73,7 +78,9 @@ function addUsage(total, usage) {
 function buildPrompt(request, resumed) {
   let prompt;
   if (!resumed) {
-    prompt = `Task ${request.task_id}\n\n${request.description}`;
+    prompt = request.brief
+      ? `Project brief:\n${request.brief}\n\nTask ${request.task_id}\n\n${request.description}`
+      : `Task ${request.task_id}\n\n${request.description}`;
     if (request.feedback.length) {
       prompt += '\n\nFeedback from the previous attempt:\n' + request.feedback.map((item) => `- ${item}`).join('\n');
     }
@@ -123,7 +130,7 @@ async function readRequest() {
       throw new Error(`${field} must be a nonempty string`);
     }
   }
-  for (const field of ['session_dir', 'session_file', 'system_prompt', 'agent_id', 'office_url']) {
+  for (const field of ['session_dir', 'session_file', 'system_prompt', 'agent_id', 'office_url', 'brief']) {
     if (request[field] != null && (typeof request[field] !== 'string' || !request[field].trim())) {
       throw new Error(`${field} must be a nonempty string`);
     }
@@ -150,11 +157,19 @@ async function readRequest() {
   const maxTurns = request.max_turns ?? DEFAULT_MAX_TURNS;
   const loopRedirectAfter = request.loop_redirect_after ?? DEFAULT_LOOP_REDIRECT_AFTER;
   const loopAbortAfter = request.loop_abort_after ?? DEFAULT_LOOP_ABORT_AFTER;
+  const errorRedirectAfter = request.error_redirect_after ?? DEFAULT_ERROR_REDIRECT_AFTER;
+  const errorAbortAfter = request.error_abort_after ?? DEFAULT_ERROR_ABORT_AFTER;
+  const stallRedirectAfter = request.stall_redirect_after ?? DEFAULT_STALL_REDIRECT_AFTER;
+  const stallAbortAfter = request.stall_abort_after ?? DEFAULT_STALL_ABORT_AFTER;
   const execTimeoutMs = request.exec_timeout_ms ?? DEFAULT_EXEC_TIMEOUT_MS;
   for (const [field, value] of [
     ['max_turns', maxTurns],
     ['loop_redirect_after', loopRedirectAfter],
     ['loop_abort_after', loopAbortAfter],
+    ['error_redirect_after', errorRedirectAfter],
+    ['error_abort_after', errorAbortAfter],
+    ['stall_redirect_after', stallRedirectAfter],
+    ['stall_abort_after', stallAbortAfter],
     ['exec_timeout_ms', execTimeoutMs],
   ]) {
     if (!Number.isSafeInteger(value) || value <= 0) {
@@ -164,17 +179,28 @@ async function readRequest() {
   if (loopAbortAfter <= loopRedirectAfter) {
     throw new Error('loop_abort_after must be greater than loop_redirect_after');
   }
+  if (errorAbortAfter <= errorRedirectAfter) {
+    throw new Error('error_abort_after must be greater than error_redirect_after');
+  }
+  if (stallAbortAfter <= stallRedirectAfter) {
+    throw new Error('stall_abort_after must be greater than stall_redirect_after');
+  }
   return {
     ...request,
     base_url: normalizeBaseUrl(request.base_url),
     agent_id: request.agent_id?.trim() ?? null,
     office_url: request.office_url != null ? normalizeOfficeUrl(request.office_url) : null,
+    brief: request.brief?.trim() ?? null,
     teammates: request.teammates ? request.teammates.map((item) => item.trim()) : [],
     allow_exec: allowExec,
     exec_timeout_ms: execTimeoutMs,
     max_turns: maxTurns,
     loop_redirect_after: loopRedirectAfter,
     loop_abort_after: loopAbortAfter,
+    error_redirect_after: errorRedirectAfter,
+    error_abort_after: errorAbortAfter,
+    stall_redirect_after: stallRedirectAfter,
+    stall_abort_after: stallAbortAfter,
   };
 }
 
@@ -331,21 +357,51 @@ function formatExecOutput(header, out, err) {
   return text;
 }
 
-function execTool(cwd, execDir, timeoutMs) {
+function bwrapArgsFor(cwd, emptyGit, command) {
+  const args = ['--die-with-parent', '--unshare-net'];
+  for (const dir of ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc']) {
+    if (existsSync(dir)) args.push('--ro-bind', dir, dir);
+  }
+  args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--bind', cwd, cwd);
+  const gitPath = join(cwd, '.git');
+  try {
+    const st = lstatSync(gitPath);
+    if (st.isDirectory()) args.push('--tmpfs', gitPath);
+    else args.push('--ro-bind', emptyGit, gitPath);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  args.push('--chdir', cwd, '--', '/bin/sh', '-c', command);
+  return args;
+}
+
+function execTool(cwd, execDir, timeoutMs, emptyGit) {
   const isWin = process.platform === 'win32';
+  const useBwrap = !isWin && spawnSync('bwrap', bwrapArgsFor(cwd, emptyGit, 'true'), { stdio: 'ignore' }).status === 0;
   const shell = isWin ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
-  const env = {
-    ...process.env,
-    PYTHONDONTWRITEBYTECODE: '1',
-    PYTHONNOUSERSITE: '1',
-    TMPDIR: execDir,
-    TEMP: execDir,
-    TMP: execDir,
-  };
+  const env = useBwrap
+    ? {
+        PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+        LANG: process.env.LANG || 'C.UTF-8',
+        HOME: '/tmp',
+        TMPDIR: '/tmp',
+        TEMP: '/tmp',
+        TMP: '/tmp',
+        PYTHONDONTWRITEBYTECODE: '1',
+        PYTHONNOUSERSITE: '1',
+      }
+    : {
+        ...process.env,
+        PYTHONDONTWRITEBYTECODE: '1',
+        PYTHONNOUSERSITE: '1',
+        TMPDIR: execDir,
+        TEMP: execDir,
+        TMP: execDir,
+      };
   return {
     name: 'run_command',
     label: 'run_command',
-    description: 'Run a non-interactive shell command in the current Git worktree to run code or tests.',
+    description: 'Run a non-interactive shell command in your isolated Git worktree to run code or tests.',
     parameters: {
       type: 'object',
       properties: {
@@ -361,9 +417,10 @@ function execTool(cwd, execDir, timeoutMs) {
       const command = typeof args?.command === 'string' ? args.command : '';
       if (!command.trim()) throw new Error('command must be a nonempty string');
       if (signal?.aborted) throw new Error('Command aborted');
-      const shellArgs = isWin ? ['/d', '/s', '/c', command] : ['-c', command];
+      const bin = useBwrap ? 'bwrap' : shell;
+      const binArgs = useBwrap ? bwrapArgsFor(cwd, emptyGit, command) : (isWin ? ['/d', '/s', '/c', command] : ['-c', command]);
       return new Promise((resolvePromise, rejectPromise) => {
-        const child = spawn(shell, shellArgs, {
+        const child = spawn(bin, binArgs, {
           cwd,
           env,
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -551,10 +608,14 @@ async function runTask(request, status) {
       sessionManager = pi.SessionManager.inMemory();
     }
     const execDir = join(agentDir, 'tmp');
-    if (request.allow_exec) await mkdir(execDir);
+    const emptyGit = join(agentDir, 'empty-git');
+    if (request.allow_exec) {
+      await mkdir(execDir);
+      await writeFile(emptyGit, '');
+    }
     const customTools = [
       ...worktreeTools(cwd, pi),
-      ...(request.allow_exec ? [execTool(cwd, execDir, request.exec_timeout_ms)] : []),
+      ...(request.allow_exec ? [execTool(cwd, execDir, request.exec_timeout_ms, emptyGit)] : []),
       ...(request.office_url && request.agent_id ? officeTools(request) : []),
     ];
     const { session } = await pi.createAgentSession({
@@ -568,15 +629,23 @@ async function runTask(request, status) {
     const seenObservations = new Set();
     const pendingArgs = new Map();
     let noProgressTurns = 0;
+    let consecutiveErrorTurns = 0;
+    let turnsWithoutEdit = 0;
     let turnTools = 0;
     let turnProgress = false;
+    let turnMutated = false;
+    let turnSucceeded = false;
     let turnRepeated = null;
+    let turnLastErrorTool = null;
     session.subscribe((event) => {
       if (reachedTurnLimit || status.handoff) return;
       if (event.type === 'turn_start') {
         turnTools = 0;
         turnProgress = false;
+        turnMutated = false;
+        turnSucceeded = false;
         turnRepeated = null;
+        turnLastErrorTool = null;
         return;
       }
       if (event.type === 'tool_execution_start') {
@@ -589,6 +658,12 @@ async function runTask(request, status) {
         turnTools += 1;
         const canonicalArgs = canonicalJson(pendingArgs.get(event.toolCallId));
         pendingArgs.delete(event.toolCallId);
+        if (!event.isError) {
+          turnSucceeded = true;
+          if (event.toolName === 'edit' || event.toolName === 'write') turnMutated = true;
+        } else {
+          turnLastErrorTool = event.toolName;
+        }
         if (!event.isError && (event.toolName === 'edit' || event.toolName === 'write')) {
           seenObservations.clear();
           turnProgress = true;
@@ -605,27 +680,51 @@ async function runTask(request, status) {
       }
       if (event.type === 'turn_end') {
         if (turnTools > 0) {
-          if (turnProgress) {
-            noProgressTurns = 0;
-          } else {
-            noProgressTurns += 1;
-            if (noProgressTurns >= request.loop_abort_after) {
-              status.handoff = `Repeated ${turnRepeated ?? 'identical tool calls'} for ${noProgressTurns} turns without progress`;
-              emit({ type: 'loop_handoff', turn: status.turns, reason: status.handoff });
-              void session.abort();
-            } else if (noProgressTurns === request.loop_redirect_after) {
-              status.loop_redirects += 1;
-              emit({ type: 'loop_redirect', turn: status.turns, no_progress_turns: noProgressTurns });
-              void session.steer(
-                `You repeated ${turnRepeated ?? 'the same tool call'} for ${noProgressTurns} turns without new observations or edits. `
-                + 'Stop repeating identical tool calls; either make a concrete edit/write or reply with a concise blocker handoff.',
-              );
-            }
+          noProgressTurns = turnProgress ? 0 : noProgressTurns + 1;
+          consecutiveErrorTurns = turnSucceeded ? 0 : consecutiveErrorTurns + 1;
+          turnsWithoutEdit = turnMutated ? 0 : turnsWithoutEdit + 1;
+          if (noProgressTurns >= request.loop_abort_after) {
+            status.handoff = `Repeated ${turnRepeated ?? 'identical tool calls'} for ${noProgressTurns} turns without progress`;
+            emit({ type: 'loop_handoff', turn: status.turns, reason: status.handoff });
+            void session.abort();
+          } else if (consecutiveErrorTurns >= request.error_abort_after) {
+            status.handoff = `Stuck: ${consecutiveErrorTurns} consecutive turns of failing tool calls (${turnLastErrorTool ?? 'tool'})`;
+            emit({ type: 'loop_handoff', turn: status.turns, reason: status.handoff });
+            void session.abort();
+          } else if (turnsWithoutEdit >= request.stall_abort_after) {
+            status.handoff = `Stuck: ${turnsWithoutEdit} consecutive turns without editing any files`;
+            emit({ type: 'loop_handoff', turn: status.turns, reason: status.handoff });
+            void session.abort();
+          } else if (noProgressTurns === request.loop_redirect_after) {
+            status.loop_redirects += 1;
+            emit({ type: 'loop_redirect', turn: status.turns, no_progress_turns: noProgressTurns });
+            void session.steer(
+              `You repeated ${turnRepeated ?? 'the same tool call'} for ${noProgressTurns} turns without new observations or edits. `
+              + 'Stop repeating identical tool calls; either make a concrete edit/write or reply with a concise blocker handoff.',
+            );
+          } else if (consecutiveErrorTurns === request.error_redirect_after) {
+            status.loop_redirects += 1;
+            emit({ type: 'loop_redirect', turn: status.turns, consecutive_error_turns: consecutiveErrorTurns });
+            void session.steer(
+              turnLastErrorTool === 'edit'
+                ? 'Your edit calls failed repeatedly. Use read to check the exact file contents or use write to rewrite the file cleanly, or reply with a concise blocker handoff.'
+                : `Tool calls failed for ${consecutiveErrorTurns} consecutive turns. Stop retrying invalid paths or arguments; work only inside the current worktree or reply with a concise blocker handoff.`,
+            );
+          } else if (turnsWithoutEdit === request.stall_redirect_after) {
+            status.loop_redirects += 1;
+            emit({ type: 'loop_redirect', turn: status.turns, turns_without_edit: turnsWithoutEdit });
+            void session.steer(
+              `You have spent ${turnsWithoutEdit} turns exploring or running commands without editing any files. `
+              + 'Start implementing your changes with write or edit in the current directory, or reply with a concise blocker handoff.',
+            );
           }
         }
         turnTools = 0;
         turnProgress = false;
+        turnMutated = false;
+        turnSucceeded = false;
         turnRepeated = null;
+        turnLastErrorTool = null;
         return;
       }
       if (event.type !== 'message_end' || event.message.role !== 'assistant') return;
@@ -634,6 +733,8 @@ async function runTask(request, status) {
       status.stop_reason = lastMessage.stopReason;
       const { usage, stopReason, errorMessage, content } = lastMessage;
       addUsage(status.usage, usage);
+      const ctx = tokenCount(usage?.totalTokens ?? usage?.total_tokens);
+      if (ctx > 0) status.context_tokens = ctx;
       emit({ type: 'message_end', role: 'assistant', turn: status.turns,
         usage, stop_reason: stopReason, error: errorMessage, content });
       if (status.turns >= request.max_turns && (stopReason === 'toolUse' || content.some((part) => part.type === 'toolCall'))) {
@@ -661,6 +762,7 @@ async function runTask(request, status) {
 const status = {
   task_id: null,
   turns: 0,
+  context_tokens: 0,
   stop_reason: null,
   session_file: null,
   loop_redirects: 0,

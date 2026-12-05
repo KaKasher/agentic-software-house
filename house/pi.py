@@ -60,7 +60,7 @@ class PiRunner:
 
     def run(self, task, path, feedback, *, system_prompt: str | None = None,
             agent_id: str | None = None, office_url: str | None = None,
-            teammates: list[str] | None = None):
+            teammates: list[str] | None = None, brief: str | None = None):
         path = Path(path)
         with self._lock:
             self._counter += 1
@@ -79,6 +79,8 @@ class PiRunner:
             'context_window': self.config.context_window,
             'max_tokens': self.config.max_tokens,
         }
+        if brief is not None and brief.strip():
+            request['brief'] = brief.strip()
         if self.max_turns is not None:
             request['max_turns'] = self.max_turns
         if not self.allow_exec:
@@ -138,12 +140,20 @@ class PiRunner:
         usage = _parse_usage(result.get('usage'))
         if usage is not None:
             attempt.usage = usage
+        context_tokens = result.get('context_tokens')
+        oversized = (
+            isinstance(context_tokens, int) and not isinstance(context_tokens, bool)
+            and context_tokens >= int(self.config.context_window * 0.6)
+        )
         session_file = result.get('session_file')
         if isinstance(session_file, str) and session_file:
             attempt.session_file = session_file
             if self.resume and result.get('success') and not attempt.handoff:
                 with self._lock:
-                    self.sessions[attempt.task_id] = session_file
+                    if oversized:
+                        self.sessions.pop(attempt.task_id, None)
+                    else:
+                        self.sessions[attempt.task_id] = session_file
 
     def _run_worker(self, path, request, stdout, stderr):
         with stdout.open('wb') as out, stderr.open('wb') as err:

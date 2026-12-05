@@ -886,6 +886,7 @@ class LivePipelineTests(unittest.TestCase):
             by_task = {call['task_id']: call for call in worker_calls}
             self.assertEqual(by_task['core']['agent_id'], 'zaneta-zaba')
             self.assertEqual(by_task['cli']['agent_id'], 'michal-taczka')
+            self.assertIn('Build core.py and cli.py greeting helper.', by_task['core']['brief'])
             self.assertIn('Żaneta Żaba', by_task['core']['system_prompt'])
             self.assertIn('Michał Taczka', by_task['cli']['system_prompt'])
             self.assertTrue(by_task['core']['office_url'].startswith('http://127.0.0.1:'))
@@ -894,7 +895,7 @@ class LivePipelineTests(unittest.TestCase):
 
             # Idle colleague replied via chat_text with Marek's persona
             self.assertEqual(len(office_msgs), 1)
-            self.assertEqual(office_msgs[0]['max_tokens'], 1024)
+            self.assertEqual(office_msgs[0]['max_tokens'], 2048)
             self.assertIn('Marek Marucha', office_msgs[0]['messages'][0]['content'])
             self.assertIn('Should greet return uppercase?', office_msgs[0]['messages'][1]['content'])
 
@@ -1033,6 +1034,8 @@ class LivePipelineTests(unittest.TestCase):
             )
             b1.tasks = [Task('parser', 'Implement parse()', owner='michal-taczka')]
             b1.peer_review('Parse input', ['parser'], {'parser': c1})
+            debate_chat_reqs = [r for r in worker_reqs if r['schema'] is None]
+            self.assertEqual(debate_chat_reqs[-1]['body']['max_tokens'], 2048)
             pc1 = b1.peer_comments['parser']
             self.assertTrue(pc1.approved)
             self.assertEqual(len(pc1.thread), 3)
@@ -1093,6 +1096,26 @@ class LivePipelineTests(unittest.TestCase):
             b3.peer_review('Parse input', ['parser'], {'parser': c3})
             self.assertEqual(len(worker_reqs) - before_count, 1)
             self.assertEqual(b3.peer_comments['parser'].thread, [])
+
+            # 5. Rework peer review receives cumulative diff (Round 1 import + Round 2 fix)
+            ws4 = Workspace(seed, root / 'run-cumul')
+            wt4 = ws4.start_task('parser', [])
+            (wt4 / 'parser.py').write_text('import re\ndef parse(x):\n    return x.strip()\n', encoding='utf-8')
+            ws4.commit_task('parser')
+            wt4 = ws4.start_task('parser', [])
+            (wt4 / 'parser.py').write_text('import re\ndef parse(x):\n    return re.sub(r"\\s+", " ", x.strip())\n', encoding='utf-8')
+            c4_r2 = ws4.commit_task('parser')
+            b4 = LiveBackend(
+                LiveConfig(planner=Endpoint(planner_url, 'p', timeout=5.0),
+                           worker=Endpoint(worker_url, 'w', timeout=5.0),
+                           peer_debate=False),
+                ws4, emit=lambda _: None,
+            )
+            b4.tasks = [Task('parser', 'Implement parse()', owner='michal-taczka')]
+            b4.peer_review('Parse input', ['parser'], {'parser': c4_r2})
+            cumul_prompt = worker_reqs[-1]['body']['messages'][-1]['content']
+            self.assertIn('import re', cumul_prompt)
+            self.assertIn('re.sub', cumul_prompt)
 
     def test_team_lead_escalation_reassign_clarify_cap_and_abort(self):
         esc_decision = {'payload': None}

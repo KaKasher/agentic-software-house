@@ -70,6 +70,7 @@ FAKE_NODE = dedent('''\
         session_file = str(session_path)
     emit(type='result', success=True, turns=2, session_file=session_file,
          loop_redirects=0, handoff=None,
+         context_tokens=int(os.environ.get('PI_TEST_CONTEXT_TOKENS', '0')),
          usage={'prompt_tokens': 120, 'completion_tokens': 30, 'total_tokens': 150})
 ''')
 
@@ -291,6 +292,29 @@ class PiCheckoutTests(unittest.TestCase):
             self.assertEqual(call['teammates'], ['architect', 'coder-2'])
             self.assertEqual(attempt.agent_id, 'coder-1')
             self.assertEqual(attempt.usage, {'prompt_tokens': 120, 'completion_tokens': 30, 'total_tokens': 150})
+
+    def test_pi_runner_forwards_brief_and_drops_oversized_session(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake_node = root / 'node'
+            fake_node.write_text(f'#!{sys.executable}\n{FAKE_NODE}', encoding='utf-8')
+            fake_node.chmod(0o755)
+            requests = root / 'requests.ndjson'
+            worktree = root / 'pricing'
+            worktree.mkdir()
+            config = PiConfig('http://127.0.0.1:18765/v1', 'test-model', 1000, 256, 5.0)
+            runner = PiRunner(config, root / 'out', resume=True)
+            with patch.dict(os.environ, {
+                'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                'PI_TEST_REQUESTS': str(requests),
+                'PI_TEST_MODE': 'checkout',
+                'PI_TEST_CONTEXT_TOKENS': '600',
+            }):
+                attempt = runner.run(Task('pricing', 'Implement total.'), worktree, [], brief='Full brief text')
+            call, = [json.loads(line) for line in requests.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(call['brief'], 'Full brief text')
+            self.assertIsNotNone(attempt.session_file)
+            self.assertNotIn('pricing', runner.sessions)
 
 
 if __name__ == '__main__':

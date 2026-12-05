@@ -302,6 +302,38 @@ class CompareEndToEndTests(unittest.TestCase):
             self.assertEqual(comparison['without_personas']['peer_influenced'], 0)
             self.assertEqual(comparison['pairs'][0]['name'], 'answer')
 
+    def test_compare_main_forwards_exec_debate_and_escalate_flags(self):
+        with TemporaryDirectory() as temp:
+            out = Path(temp) / 'cmp'
+            with patch('house.compare.run_pair') as mock_run_pair, \
+                    patch('house.compare.format_summary', return_value='ok'), \
+                    redirect_stdout(io.StringIO()):
+                mock_run_pair.return_value = {
+                    'name': 'b',
+                    'with_personas': {
+                        'accepted': True, 'status': 'accepted', 'rounds': 1, 'tasks': 1,
+                        'attempts': 1, 'rework_attempts': 0, 'seconds': 0.1,
+                        'tokens': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2},
+                        'office_messages': 0, 'peer_flagged': 0, 'peer_influenced': 0,
+                    },
+                    'without_personas': {
+                        'accepted': True, 'status': 'accepted', 'rounds': 1, 'tasks': 1,
+                        'attempts': 1, 'rework_attempts': 0, 'seconds': 0.1,
+                        'tokens': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2},
+                        'office_messages': 0, 'peer_flagged': 0, 'peer_influenced': 0,
+                    },
+                }
+                rc = compare_main([
+                    '--brief', 'Build thing',
+                    '--no-worker-exec', '--no-peer-debate', '--escalate-with-planner',
+                    '--out', str(out),
+                ])
+            self.assertEqual(rc, 0)
+            base_cfg = mock_run_pair.call_args.args[4]
+            self.assertFalse(base_cfg.allow_exec)
+            self.assertFalse(base_cfg.peer_debate)
+            self.assertTrue(base_cfg.escalate_with_planner)
+
 
 if __name__ == '__main__':
     unittest.main()
