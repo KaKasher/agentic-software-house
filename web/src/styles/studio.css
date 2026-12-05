@@ -329,6 +329,23 @@ button {
   background: var(--gold-soft);
 }
 
+.mute-btn {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.mute-btn.is-muted {
+  background: var(--slate-soft);
+  color: var(--ink-muted);
+}
+
+.mute-btn.is-muted:hover {
+  background: var(--paper-warm);
+  color: var(--ink-soft);
+}
+
 /* ── Floating Paused Stamp (Top Center) ────────────────────────────────── */
 
 .paused-banner {
@@ -1059,7 +1076,7 @@ button {
   }
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1120px) {
   .hud-top-left {
     top: 10px;
     left: 10px;
@@ -1156,6 +1173,11 @@ button {
   .speed-btn {
     min-width: 32px;
     padding: 4px 5px;
+  }
+
+  .mute-btn {
+    width: 26px;
+    height: 24px;
   }
 
   .paused-banner {

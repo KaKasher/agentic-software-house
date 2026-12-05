@@ -25,7 +25,7 @@ npm run preview --prefix web
 - **Click any duck** (on the full-bleed canvas or bottom colleague dock) to open their **Colleague Card** with a live `1.0×` drag-to-spin portrait, **Follow** camera pin (`F` or double-click a duck), persona card, studio notes, and **Send To** quick commands (`Auto`, `Code`, `Swim`, `Coffee`, `Kanban`, `Nap`, `Chat`, `Wave`).
 - **Scenario presets:** `Sandbox` (autonomous routines), `Sprint`, `Rework!`, `Ship!` (celebration + pixel confetti), and `Pond`.
 - **Camera presets:** `SE` (default), `SW`, `NW`, `NE` (or keys `1`–`4`) with automatic cutaway walls and **no continuous 360° auto-orbit**.
-- **Playback:** `Pause / Play` (or `Space`), speed toggle (`1× → 2× → 0.5×`), and `Esc` to close the colleague card.
+- **Playback & Sound:** `Pause / Play` (or `Space`), speed toggle (`1× → 2× → 0.5×`), procedural SFX `On / Mute` toggle (pixel speaker icon or `M`, persisted in `localStorage`), and `Esc` to close the colleague card.
 
 ## Art Style & Technical Spec
 
@@ -47,6 +47,10 @@ web/
 ├── vite.config.ts              # Serves /assets/*_voxels.json in dev & copies into dist/
 ├── src/
 │   ├── main.ts                 # Bootstrap, asset loading, pointer hit-testing, 60fps loop
+│   ├── audio/
+│   │   ├── duckVoices.ts       # Per-colleague stylized duck voice formant/pitch profiles
+│   │   ├── sfxSynth.ts         # Zero-dep Web Audio API procedural SFX synthesizer
+│   │   └── studioAudio.ts      # Mute persistence, spatial mix & snapshot diff audio director
 │   ├── types/
 │   │   └── studio.ts           # Shared interfaces (DuckEntity, SceneSnapshot, props, HUD)
 │   ├── data/

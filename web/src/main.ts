@@ -1,5 +1,6 @@
 import './styles/studio.css';
 
+import { StudioAudio, type WorldSpatialProjector } from './audio/studioAudio';
 import { ASSET_URLS } from './data/floorplan';
 import { COLLEAGUE_ROSTER } from './data/roster';
 import { CameraViewport, type CameraViewState } from './engine/cameraViewport';
@@ -44,6 +45,9 @@ interface DuckStudioDebugApi {
   commandDuck: (duckId: string, cmd: DuckCommand) => void;
   setPaused: (paused: boolean) => void;
   setSpeed: (speed: number) => void;
+  isMuted: () => boolean;
+  setMuted: (muted: boolean) => void;
+  isAudioUnlocked: () => boolean;
   advanceSimSeconds: (seconds: number) => void;
   getDuckClientPos: (duckId: string) => { clientX: number; clientY: number } | null;
 }
@@ -63,6 +67,7 @@ async function bootstrap(): Promise<void> {
   const store = new VoxelAssetStore();
   const sim = new SandboxSimulation();
   const camera = new CameraViewport(STUDIO_CANVAS_W, STUDIO_CANVAS_H, 540, 352);
+  const audio = new StudioAudio();
 
   let speedIdx = 0;
   let ready = false;
@@ -71,6 +76,33 @@ async function bootstrap(): Promise<void> {
   let lastPointerX = 0;
   let lastPointerY = 0;
 
+  const unlockAudioOnGesture = (): void => {
+    audio.unlock();
+    if (audio.isUnlocked()) {
+      window.removeEventListener('pointerdown', unlockAudioOnGesture, true);
+      window.removeEventListener('keydown', unlockAudioOnGesture, true);
+    }
+  };
+  window.addEventListener('pointerdown', unlockAudioOnGesture, { capture: true, passive: true });
+  window.addEventListener('keydown', unlockAudioOnGesture, { capture: true, passive: true });
+
+  const projectWorldAudio: WorldSpatialProjector = (wx, wy, wz) => {
+    if (!compositor || !ready) return null;
+    const { clientX, clientY } = compositor.worldToClient(wx, wy, wz);
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const margin = 72;
+    const visible =
+      clientX >= -margin &&
+      clientX <= vw + margin &&
+      clientY >= -margin &&
+      clientY <= vh + margin;
+    const pan = Math.max(-1, Math.min(1, ((clientX / vw) * 2 - 1) * 0.85));
+    const fitZoom = Math.max(0.01, camera.getFitZoom());
+    const zoomRatio = camera.zoom / fitZoom;
+    return { pan, visible, zoomRatio };
+  };
+
   const getDuckWorldBufPos = (duckId: string): { sx: number; sy: number } | null => {
     if (!compositor) return null;
     const duck = sim.getSnapshot().ducks.find((d) => d.id === duckId);
@@ -78,8 +110,8 @@ async function bootstrap(): Promise<void> {
     return compositor.worldToScreen1x(duck.wx, duck.wy, duck.wz + 26);
   };
 
-  const syncNow = (): void => {
-    const snap = sim.getSnapshot();
+  const syncNow = (precomputedSnap?: SceneSnapshot): void => {
+    const snap = precomputedSnap ?? sim.getSnapshot();
     const camState = camera.getState();
     if (ready && compositor) {
       compositor.render(snap);
@@ -93,19 +125,24 @@ async function bootstrap(): Promise<void> {
     if (hit.kind === 'duck' && hit.id) {
       sim.setHoveredDuck(hit.id);
       officeCanvas.classList.add('is-hover-duck');
+      audio.playHoverDuck(hit.id);
     } else {
       sim.setHoveredDuck(null);
       officeCanvas.classList.remove('is-hover-duck');
     }
   };
 
-  const setCamera = (preset: CameraPreset): void => {
+  const setCamera = (preset: CameraPreset, playSfx = false): void => {
+    const changed = compositor ? compositor.getCameraPreset() !== preset : true;
     hud.setCameraPreset(preset);
     if (compositor) {
       compositor.setCameraPreset(preset);
       if (ready) {
         compositor.bakeCameraPreset(preset);
       }
+    }
+    if (playSfx && changed) {
+      audio.playCameraSnap();
     }
     // Keep followed duck centered after rotating 90 degrees
     const followId = camera.getFollowingDuckId();
@@ -119,7 +156,8 @@ async function bootstrap(): Promise<void> {
     refreshHover();
   };
 
-  const setFloorStyle = (style: FloorStyle): void => {
+  const setFloorStyle = (style: FloorStyle, playSfx = false): void => {
+    const changed = compositor ? compositor.getFloorStyle() !== style : true;
     hud.setFloorStyle(style);
     if (compositor) {
       compositor.setFloorStyle(style);
@@ -127,49 +165,72 @@ async function bootstrap(): Promise<void> {
         compositor.bakeCameraPreset(compositor.getCameraPreset());
       }
     }
+    if (playSfx && changed) {
+      audio.playFloorStyle(style);
+    }
     syncNow();
+  };
+
+  const toggleMute = (): void => {
+    const muted = audio.toggleMuted();
+    hud.setMuted(muted);
   };
 
   const hud = new StudioHud(mountEl, {
     onScenarioChange: (preset) => {
+      audio.playScenario(preset);
       sim.setScenario(preset);
       syncNow();
     },
     onCameraChange: (preset) => {
-      setCamera(preset);
+      setCamera(preset, true);
     },
     onFloorChange: (style) => {
-      setFloorStyle(style);
+      setFloorStyle(style, true);
     },
     onZoomStep: (dir) => {
       hud.setNavHintDismissed();
       camera.zoomStep(dir);
+      audio.playZoom(dir, false);
       syncNow();
     },
     onResetView: () => {
       camera.resetView(false);
+      audio.playZoom(0, false);
       syncNow();
     },
     onTogglePause: () => {
-      sim.setPaused(!sim.getSnapshot().paused);
+      const nextPaused = !sim.getSnapshot().paused;
+      sim.setPaused(nextPaused);
+      audio.playPauseToggle(nextPaused);
       syncNow();
     },
     onCycleSpeed: () => {
       speedIdx = (speedIdx + 1) % SPEED_STEPS.length;
-      sim.setSpeed(SPEED_STEPS[speedIdx]);
+      const nextSpeed = SPEED_STEPS[speedIdx];
+      sim.setSpeed(nextSpeed);
+      audio.playSpeedCycle(nextSpeed);
       syncNow();
     },
+    onToggleMute: () => {
+      toggleMute();
+    },
     onSelectDuck: (duckId, fromRoster) => {
+      const current = sim.getSnapshot().selectedDuckId;
+      const wasOpen = current !== null;
+
       if (duckId === null) {
         sim.setSelectedDuck(null);
         camera.setFollowingDuckId(null);
+        audio.playSelectDuck(null, wasOpen);
         syncNow();
         return;
       }
-      const current = sim.getSnapshot().selectedDuckId;
+
       if (fromRoster && current === duckId) {
         sim.setSelectedDuck(null);
         camera.setFollowingDuckId(null);
+        audio.playSelectDuck(null, wasOpen);
       } else {
         sim.setSelectedDuck(duckId);
         if (camera.getFollowingDuckId() && camera.getFollowingDuckId() !== duckId) {
@@ -180,6 +241,7 @@ async function bootstrap(): Promise<void> {
         if (pos && (fromRoster || camera.zoom > camera.getFitZoom() * 1.15)) {
           camera.focusWorldPoint(pos.sx, pos.sy, 0, true);
         }
+        audio.playSelectDuck(duckId, wasOpen);
       }
       syncNow();
     },
@@ -187,20 +249,30 @@ async function bootstrap(): Promise<void> {
       hud.setNavHintDismissed();
       if (camera.getFollowingDuckId() === duckId) {
         camera.setFollowingDuckId(null);
+        audio.playFollowToggle(false);
       } else {
         camera.setFollowingDuckId(duckId);
         const pos = getDuckWorldBufPos(duckId);
         if (pos) {
           camera.updateFollowTarget(pos.sx, pos.sy, true);
         }
+        audio.playFollowToggle(true);
       }
       syncNow();
     },
     onCommandDuck: (duckId, cmd) => {
       sim.commandDuck(duckId, cmd);
+      audio.playCommandDuck(duckId, cmd);
       syncNow();
     },
+    onInspectorSpinTick: () => {
+      audio.playInspectorSpinTick();
+    },
+    onInspectorResetView: () => {
+      audio.playInspectorReset();
+    },
   });
+  hud.setMuted(audio.isMuted());
 
   const officeCanvas = hud.getOfficeCanvas();
   compositor = new SceneCompositor(officeCanvas, store, camera);
@@ -329,15 +401,21 @@ async function bootstrap(): Promise<void> {
       return;
     }
     if (!ready || !compositor) return;
+    const prevSelected = sim.getSnapshot().selectedDuckId;
+    const wasOpen = prevSelected !== null;
     const hit = compositor.hitTest(e.clientX, e.clientY);
     if (hit.kind === 'duck' && hit.id) {
       sim.setSelectedDuck(hit.id);
       if (camera.getFollowingDuckId() && camera.getFollowingDuckId() !== hit.id) {
         camera.setFollowingDuckId(hit.id);
       }
+      audio.playSelectDuck(hit.id, wasOpen);
     } else {
       sim.setSelectedDuck(null);
       camera.setFollowingDuckId(null);
+      if (wasOpen) {
+        audio.playSelectDuck(null, true);
+      }
     }
     syncNow();
   });
@@ -354,8 +432,10 @@ async function bootstrap(): Promise<void> {
       if (pos) {
         camera.updateFollowTarget(pos.sx, pos.sy, true);
       }
+      audio.playFollowToggle(true);
     } else {
       camera.resetView(false);
+      audio.playZoom(0, false);
     }
     syncNow();
   });
@@ -371,11 +451,14 @@ async function bootstrap(): Promise<void> {
       const sensitivity = e.ctrlKey ? 0.0085 : 0.0022;
       const factor = Math.exp(-clampedDelta * sensitivity);
       camera.zoomAtClient(factor, e.clientX, e.clientY, officeCanvas.getBoundingClientRect());
+      if (Math.abs(clampedDelta) > 2) {
+        audio.playZoom(clampedDelta < 0 ? 1 : -1, true);
+      }
     },
     { passive: false }
   );
 
-  // Studio keyboard shortcuts (1-4 camera angles, +/- zoom, 0 fit, F follow, Space pause)
+  // Studio keyboard shortcuts (1-4 camera angles, +/- zoom, 0 fit, F follow, Space pause, M mute)
   window.addEventListener('keydown', (e: KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     if (
@@ -389,7 +472,7 @@ async function bootstrap(): Promise<void> {
 
     const preset = CAMERA_KEY_MAP[e.key];
     if (preset && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      setCamera(preset);
+      setCamera(preset, true);
       return;
     }
 
@@ -397,6 +480,7 @@ async function bootstrap(): Promise<void> {
       e.preventDefault();
       hud.setNavHintDismissed();
       camera.zoomStep(1);
+      audio.playZoom(1, false);
       syncNow();
       return;
     }
@@ -404,30 +488,40 @@ async function bootstrap(): Promise<void> {
       e.preventDefault();
       hud.setNavHintDismissed();
       camera.zoomStep(-1);
+      audio.playZoom(-1, false);
       syncNow();
       return;
     }
     if (e.key === '0') {
       e.preventDefault();
       camera.resetView(false);
+      audio.playZoom(0, false);
       syncNow();
       return;
     }
-    if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) {
+    if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const sel = sim.getSnapshot().selectedDuckId;
       if (sel) {
         if (camera.getFollowingDuckId() === sel) {
           camera.setFollowingDuckId(null);
+          audio.playFollowToggle(false);
         } else {
           camera.setFollowingDuckId(sel);
+          audio.playFollowToggle(true);
         }
         syncNow();
       }
       return;
     }
+    if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      toggleMute();
+      return;
+    }
     if (e.code === 'Space' && (!target || target === document.body)) {
       e.preventDefault();
-      sim.setPaused(!sim.getSnapshot().paused);
+      const nextPaused = !sim.getSnapshot().paused;
+      sim.setPaused(nextPaused);
+      audio.playPauseToggle(nextPaused);
       syncNow();
     }
   });
@@ -440,10 +534,12 @@ async function bootstrap(): Promise<void> {
     getCameraView: () => camera.getState(),
     setScenario: (preset) => {
       sim.setScenario(preset);
-      syncNow();
+      const snap = sim.getSnapshot();
+      audio.syncSilentSnapshot(snap);
+      syncNow(snap);
     },
-    setCamera,
-    setFloorStyle,
+    setCamera: (preset) => setCamera(preset, false),
+    setFloorStyle: (style) => setFloorStyle(style, false),
     setZoomAndPan: (centerX, centerY, zoom) => {
       camera.setFollowingDuckId(null);
       camera.setViewImmediate(centerX, centerY, zoom);
@@ -475,11 +571,15 @@ async function bootstrap(): Promise<void> {
     selectDuck: (duckId) => {
       sim.setSelectedDuck(duckId);
       if (!duckId) camera.setFollowingDuckId(null);
-      syncNow();
+      const snap = sim.getSnapshot();
+      audio.syncSilentSnapshot(snap);
+      syncNow(snap);
     },
     commandDuck: (duckId, cmd) => {
       sim.commandDuck(duckId, cmd);
-      syncNow();
+      const snap = sim.getSnapshot();
+      audio.syncSilentSnapshot(snap);
+      syncNow(snap);
     },
     setPaused: (paused) => {
       sim.setPaused(paused);
@@ -491,6 +591,12 @@ async function bootstrap(): Promise<void> {
       if (found >= 0) speedIdx = found;
       syncNow();
     },
+    isMuted: () => audio.isMuted(),
+    setMuted: (muted) => {
+      audio.setMuted(muted, true);
+      hud.setMuted(audio.isMuted());
+    },
+    isAudioUnlocked: () => audio.isUnlocked(),
     advanceSimSeconds: (seconds) => {
       const wasPaused = sim.getSnapshot().paused;
       if (wasPaused) sim.setPaused(false);
@@ -510,7 +616,9 @@ async function bootstrap(): Promise<void> {
         rem -= dt;
       }
       if (wasPaused) sim.setPaused(true);
-      syncNow();
+      const snap = sim.getSnapshot();
+      audio.syncSilentSnapshot(snap);
+      syncNow(snap);
       refreshHover();
     },
     getDuckClientPos: (duckId) => {
@@ -538,7 +646,9 @@ async function bootstrap(): Promise<void> {
   compositor.bakeCameraPreset('se');
   ready = true;
   hud.setLoading(assetUrls.length, assetUrls.length, true);
-  syncNow();
+  const initialSnap = sim.getSnapshot();
+  audio.syncSilentSnapshot(initialSnap);
+  syncNow(initialSnap);
 
   // Main 60 FPS studio loop
   let lastFrameMs = performance.now();
@@ -558,7 +668,9 @@ async function bootstrap(): Promise<void> {
     camera.update(dtSec);
 
     refreshHover();
-    syncNow();
+    const snap = sim.getSnapshot();
+    audio.observeSnapshot(snap, projectWorldAudio);
+    syncNow(snap);
 
     requestAnimationFrame(tick);
   };
