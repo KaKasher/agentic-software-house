@@ -24,11 +24,14 @@ from house.workspace import GitConflict, Workspace
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _chat_reply(obj: dict, usage: dict | None = None) -> dict:
+def _chat_reply(obj: dict, usage: dict | None = None, reasoning: str | None = None) -> dict:
+    message = {'role': 'assistant', 'content': json.dumps(obj)}
+    if reasoning is not None:
+        message['reasoning_content'] = reasoning
     payload = {
         'choices': [{
             'finish_reason': 'stop',
-            'message': {'role': 'assistant', 'content': json.dumps(obj)},
+            'message': message,
         }],
     }
     if usage is not None:
@@ -36,11 +39,14 @@ def _chat_reply(obj: dict, usage: dict | None = None) -> dict:
     return payload
 
 
-def _text_reply(text: str, usage: dict | None = None) -> dict:
+def _text_reply(text: str, usage: dict | None = None, reasoning: str | None = None) -> dict:
+    message = {'role': 'assistant', 'content': text}
+    if reasoning is not None:
+        message['reasoning_content'] = reasoning
     payload = {
         'choices': [{
             'finish_reason': 'stop',
-            'message': {'role': 'assistant', 'content': text},
+            'message': message,
         }],
     }
     if usage is not None:
@@ -832,6 +838,7 @@ class LivePipelineTests(unittest.TestCase):
                         'acceptance_criteria': ['cli.run calls core.greet'],
                     },
                     usage={'prompt_tokens': 100, 'completion_tokens': 25, 'total_tokens': 125},
+                    reasoning='Break work into core and cli.',
                 )
             if req['schema'] == 'final_review':
                 review_msgs.append(req['body']['messages'])
@@ -921,6 +928,15 @@ class LivePipelineTests(unittest.TestCase):
             self.assertEqual(report['office_messages'][0]['author'], 'zaneta-zaba')
             self.assertEqual(report['office_messages'][1]['author'], 'marek-marucha')
             self.assertEqual(report['events_file'], str(out_on / 'events.jsonl'))
+            self.assertEqual(report['llm_calls_file'], str(out_on / 'llm-calls.ndjson'))
+
+            llm_calls = [json.loads(line) for line in (out_on / 'llm-calls.ndjson').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual([c['seq'] for c in llm_calls], list(range(1, len(llm_calls) + 1)))
+            self.assertEqual([c['phase'] for c in llm_calls], ['plan', 'office_chat', 'peer_review', 'peer_review', 'review'])
+            self.assertEqual(llm_calls[0]['reasoning'], 'Break work into core and cli.')
+            self.assertTrue(all('messages' in c and 'content' in c for c in llm_calls))
+            self.assertEqual(llm_calls[1]['agent_id'], 'marek-marucha')
+            self.assertEqual(llm_calls[1]['task_id'], 'core')
 
             events = [json.loads(line) for line in (out_on / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
             self.assertEqual([e['seq'] for e in events], list(range(1, len(events) + 1)))

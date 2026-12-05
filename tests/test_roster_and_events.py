@@ -305,23 +305,32 @@ class LLMUsageAndChatTextTests(unittest.TestCase):
         self.assertEqual(usages, [{'prompt_tokens': 40, 'completion_tokens': 12, 'total_tokens': 52}])
 
     def test_chat_text_request_shape_max_tokens_and_usage(self):
-        usages = []
+        usages, traces = [], []
 
         def responder(_req):
             return 200, {
-                'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': '  Ready to ship. \n'}}],
+                'choices': [{'finish_reason': 'stop', 'message': {
+                    'role': 'assistant',
+                    'reasoning_content': 'Everything passes.',
+                    'content': '  Ready to ship. \n',
+                }}],
                 'usage': {'prompt_tokens': 30, 'completion_tokens': 8, 'total_tokens': 38},
             }
 
         with mock_server(responder) as (base_url, captured):
             endpoint = Endpoint(base_url=base_url, model='local-model', max_tokens=512, timeout=5.0)
             text = chat_text(endpoint, [{'role': 'user', 'content': 'status?'}],
-                             temperature=0.4, max_tokens=96, on_usage=usages.append)
+                             temperature=0.4, max_tokens=96, on_usage=usages.append,
+                             on_trace=traces.append)
             default_max = chat_text(endpoint, [{'role': 'user', 'content': 'again?'}])
 
         self.assertEqual(text, 'Ready to ship.')
         self.assertEqual(default_max, 'Ready to ship.')
         self.assertEqual(usages, [{'prompt_tokens': 30, 'completion_tokens': 8, 'total_tokens': 38}])
+        self.assertEqual(len(traces), 1)
+        self.assertEqual(traces[0]['reasoning'], 'Everything passes.')
+        self.assertEqual(traces[0]['content'], 'Ready to ship.')
+        self.assertEqual(traces[0]['finish_reason'], 'stop')
         self.assertEqual(captured[0]['path'], '/v1/chat/completions')
         self.assertNotIn('response_format', captured[0]['body'])
         self.assertEqual(captured[0]['body']['max_tokens'], 96)
@@ -334,11 +343,15 @@ class LLMUsageAndChatTextTests(unittest.TestCase):
             'choices': [{'finish_reason': 'length', 'message': {'role': 'assistant', 'content': '   '}}],
             'usage': 'invalid',
         }
+        err_traces = []
         with mock_server(lambda _req: (200, payload)) as (base_url, _):
             endpoint = Endpoint(base_url=base_url, model='m', timeout=5.0)
             with self.assertRaises(LLMError):
-                chat_text(endpoint, [{'role': 'user', 'content': 'hi'}], on_usage=usages.append)
+                chat_text(endpoint, [{'role': 'user', 'content': 'hi'}],
+                          on_usage=usages.append, on_trace=err_traces.append)
         self.assertEqual(usages, [])
+        self.assertEqual(err_traces[0]['finish_reason'], 'length')
+        self.assertIn('Empty model content', err_traces[0]['error'])
 
         with mock_server(lambda _req: (502, b'bad gateway')) as (base_url, _):
             endpoint = Endpoint(base_url=base_url, model='m', timeout=5.0)

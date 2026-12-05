@@ -64,8 +64,9 @@ def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[di
         raise LLMError(f'Malformed JSON response from {url}: {error}') from error
     if not isinstance(data, dict):
         raise LLMError(f'Expected JSON object response from {url}, got {type(data).__name__}')
-    usage = data.get('usage')
-    if on_usage is not None and isinstance(usage, dict):
+    raw_usage = data.get('usage')
+    usage = raw_usage if isinstance(raw_usage, dict) else None
+    if on_usage is not None and usage is not None:
         on_usage(usage)
 
     choices = data.get('choices')
@@ -75,17 +76,29 @@ def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[di
     message = choice.get('message')
     if not isinstance(message, dict):
         raise LLMError(f'Missing message in response from {url}')
-    return message, choice.get('finish_reason')
+    return message, choice.get('finish_reason'), usage
 
 
-def _post_chat(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[str, str | None]:
-    message, finish_reason = _post_chat_raw(endpoint, payload, on_usage=on_usage)
+def _extract_reasoning(message: dict) -> str | None:
+    for key in ('reasoning_content', 'reasoning'):
+        value = message.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _emit_trace(on_trace, **fields) -> None:
+    if on_trace is not None:
+        on_trace({k: v for k, v in fields.items() if v is not None})
+
+
+def _require_content(message: dict, finish_reason: str | None) -> str:
     content = message.get('content')
     if content is None or (isinstance(content, str) and not content.strip()):
         raise LLMError(f'Empty model content (finish_reason={finish_reason!r})')
     if not isinstance(content, str):
         raise LLMError(f'Expected string message content, got {type(content).__name__}')
-    return content, finish_reason
+    return content
 
 
 def _parse_json_object(content: str, finish_reason: str | None) -> dict:
@@ -119,7 +132,8 @@ def _extract_json_object(content: str, finish_reason: str | None) -> dict:
 
 
 def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
-              schema: dict, *, temperature: float = 0.0, on_usage=None) -> dict:
+              schema: dict, *, temperature: float = 0.0, on_usage=None,
+              on_trace=None) -> dict:
     base = {
         'model': endpoint.model,
         'messages': messages,
@@ -134,37 +148,64 @@ def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
             'json_schema': {'name': schema_name, 'strict': True, 'schema': schema},
         },
     }
+    meta = {'model': endpoint.model, 'schema': schema_name, 'messages': messages}
+    message = finish_reason = usage = content = None
+    fallback = None
     try:
-        content, finish_reason = _post_chat(endpoint, payload, on_usage=on_usage)
+        try:
+            message, finish_reason, usage = _post_chat_raw(endpoint, payload, on_usage=on_usage)
+            content = _require_content(message, finish_reason)
+            parsed = _parse_json_object(content, finish_reason)
+        except LLMError as error:
+            if message is not None or 'HTTP 400' not in str(error):
+                raise
+            # Some llama.cpp chat templates (e.g. Nanbeige) reject json_schema grammars with HTTP 400;
+            # fall back to forced single-tool calling with the same JSON schema.
+            fallback = 'tool_call'
+            tool_payload = {
+                **base,
+                'tools': [{'type': 'function', 'function': {
+                    'name': schema_name,
+                    'description': f'Return structured {schema_name} JSON.',
+                    'parameters': schema,
+                }}],
+                'tool_choice': {'type': 'function', 'function': {'name': schema_name}},
+            }
+            message, finish_reason, usage = _post_chat_raw(endpoint, tool_payload, on_usage=on_usage)
+            tool_calls = message.get('tool_calls')
+            raw_args = None
+            if isinstance(tool_calls, list) and tool_calls and isinstance(tool_calls[0], dict):
+                args = (tool_calls[0].get('function') or {}).get('arguments')
+                if isinstance(args, str) and args.strip():
+                    raw_args = args
+            if raw_args is not None:
+                content = raw_args
+                parsed = _parse_json_object(content, finish_reason)
+            else:
+                fallback_content = message.get('content')
+                if isinstance(fallback_content, str) and fallback_content.strip():
+                    content = fallback_content
+                    parsed = _extract_json_object(content, finish_reason)
+                else:
+                    raise LLMError(f'Expected tool call for {schema_name} (finish_reason={finish_reason!r})') from error
     except LLMError as error:
-        if 'HTTP 400' not in str(error):
-            raise
-        # Some llama.cpp chat templates (e.g. Nanbeige) reject json_schema grammars with HTTP 400;
-        # fall back to forced single-tool calling with the same JSON schema.
-        tool_payload = {
-            **base,
-            'tools': [{'type': 'function', 'function': {
-                'name': schema_name,
-                'description': f'Return structured {schema_name} JSON.',
-                'parameters': schema,
-            }}],
-            'tool_choice': {'type': 'function', 'function': {'name': schema_name}},
-        }
-        message, finish_reason = _post_chat_raw(endpoint, tool_payload, on_usage=on_usage)
-        tool_calls = message.get('tool_calls')
-        if isinstance(tool_calls, list) and tool_calls and isinstance(tool_calls[0], dict):
-            args = (tool_calls[0].get('function') or {}).get('arguments')
-            if isinstance(args, str) and args.strip():
-                return _parse_json_object(args, finish_reason)
-        fallback_content = message.get('content')
-        if isinstance(fallback_content, str) and fallback_content.strip():
-            return _extract_json_object(fallback_content, finish_reason)
-        raise LLMError(f'Expected tool call for {schema_name} (finish_reason={finish_reason!r})') from error
-    return _parse_json_object(content, finish_reason)
+        _emit_trace(
+            on_trace, **meta, fallback=fallback,
+            reasoning=_extract_reasoning(message) if message is not None else None,
+            content=content if isinstance(content, str) else None,
+            finish_reason=finish_reason, usage=usage, error=str(error),
+        )
+        raise
+    _emit_trace(
+        on_trace, **meta, fallback=fallback,
+        reasoning=_extract_reasoning(message), content=content, parsed=parsed,
+        finish_reason=finish_reason, usage=usage,
+    )
+    return parsed
 
 
 def chat_text(endpoint: Endpoint, messages: list[dict], *, temperature: float = 0.2,
-              max_tokens: int | None = None, on_usage=None) -> str:
+              max_tokens: int | None = None, on_usage=None, on_trace=None) -> str:
     payload = {
         'model': endpoint.model,
         'messages': messages,
@@ -172,5 +213,20 @@ def chat_text(endpoint: Endpoint, messages: list[dict], *, temperature: float = 
         'temperature': temperature,
         'stream': False,
     }
-    content, _ = _post_chat(endpoint, payload, on_usage=on_usage)
-    return content.strip()
+    meta = {'model': endpoint.model, 'messages': messages}
+    message = finish_reason = usage = content = None
+    try:
+        message, finish_reason, usage = _post_chat_raw(endpoint, payload, on_usage=on_usage)
+        content = _require_content(message, finish_reason).strip()
+    except LLMError as error:
+        _emit_trace(
+            on_trace, **meta,
+            reasoning=_extract_reasoning(message) if message is not None else None,
+            content=content, finish_reason=finish_reason, usage=usage, error=str(error),
+        )
+        raise
+    _emit_trace(
+        on_trace, **meta, reasoning=_extract_reasoning(message),
+        content=content, finish_reason=finish_reason, usage=usage,
+    )
+    return content

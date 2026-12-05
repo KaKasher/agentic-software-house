@@ -107,17 +107,28 @@ class LLMTests(unittest.TestCase):
             return 200, {
                 'choices': [{
                     'finish_reason': 'stop',
-                    'message': {'role': 'assistant', 'content': '{"ok": true}'},
+                    'message': {
+                        'role': 'assistant',
+                        'reasoning_content': 'Checking ok flag.',
+                        'content': '{"ok": true}',
+                    },
                 }],
             }
 
+        traces = []
         with mock_server(responder) as (base_url, captured):
             endpoint = Endpoint(base_url=base_url, model='local-model', max_tokens=512, timeout=5.0)
-            result = chat_json(endpoint, messages, 'ping_schema', schema, temperature=0.2)
+            result = chat_json(endpoint, messages, 'ping_schema', schema, temperature=0.2,
+                               on_trace=traces.append)
             no_timeout_ep = Endpoint(base_url=base_url, model='local-model', timeout=None)
             self.assertEqual(chat_json(no_timeout_ep, messages, 'ping_schema', schema), {'ok': True})
 
         self.assertEqual(result, {'ok': True})
+        self.assertEqual(len(traces), 1)
+        self.assertEqual(traces[0]['reasoning'], 'Checking ok flag.')
+        self.assertEqual(traces[0]['parsed'], {'ok': True})
+        self.assertEqual(traces[0]['finish_reason'], 'stop')
+        self.assertEqual(traces[0]['messages'], messages)
         self.assertEqual(len(captured), 2)
         self.assertEqual(captured[1]['body']['max_tokens'], 8192)
         req = captured[0]
@@ -152,6 +163,7 @@ class LLMTests(unittest.TestCase):
                     'finish_reason': 'tool_calls',
                     'message': {
                         'role': 'assistant', 'content': '',
+                        'reasoning_content': 'Approving diff.',
                         'tool_calls': [{'type': 'function', 'function': {
                             'name': 'peer_review', 'arguments': '{"approved": true}',
                         }}],
@@ -159,11 +171,17 @@ class LLMTests(unittest.TestCase):
                 }],
             }
 
+        fallback_traces = []
         with mock_server(responder) as (base_url, captured):
             endpoint = Endpoint(base_url=base_url, model='nanbeige', timeout=5.0)
-            result = chat_json(endpoint, [{'role': 'user', 'content': 'review'}], 'peer_review', schema)
+            result = chat_json(endpoint, [{'role': 'user', 'content': 'review'}],
+                               'peer_review', schema, on_trace=fallback_traces.append)
         self.assertEqual(result, {'approved': True})
         self.assertEqual(len(captured), 2)
+        self.assertEqual(len(fallback_traces), 1)
+        self.assertEqual(fallback_traces[0]['fallback'], 'tool_call')
+        self.assertEqual(fallback_traces[0]['reasoning'], 'Approving diff.')
+        self.assertEqual(fallback_traces[0]['parsed'], {'approved': True})
         self.assertIn('response_format', captured[0]['body'])
         self.assertEqual(captured[1]['body']['tool_choice'],
                          {'type': 'function', 'function': {'name': 'peer_review'}})
@@ -205,14 +223,20 @@ class LLMTests(unittest.TestCase):
         bad_content = {
             'choices': [{
                 'finish_reason': 'length',
-                'message': {'role': 'assistant', 'content': '{"truncated": '},
+                'message': {'role': 'assistant', 'reasoning_content': 'ran out', 'content': '{"truncated": '},
             }],
         }
+        err_traces = []
         with mock_server(lambda _req: (200, bad_content)) as (base_url, _):
             endpoint = Endpoint(base_url=base_url, model='m', timeout=5.0)
             with self.assertRaises(LLMError) as ctx:
-                chat_json(endpoint, [{'role': 'user', 'content': 'hi'}], 's', {'type': 'object'})
+                chat_json(endpoint, [{'role': 'user', 'content': 'hi'}], 's', {'type': 'object'},
+                          on_trace=err_traces.append)
         self.assertIn('length', str(ctx.exception))
+        self.assertEqual(len(err_traces), 1)
+        self.assertEqual(err_traces[0]['reasoning'], 'ran out')
+        self.assertEqual(err_traces[0]['finish_reason'], 'length')
+        self.assertIn('Malformed JSON', err_traces[0]['error'])
 
     def test_chat_json_empty_content_mentions_finish_reason(self):
         for content in ('', '   ', None):

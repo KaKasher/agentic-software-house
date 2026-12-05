@@ -9,6 +9,7 @@ import shlex
 import signal
 import subprocess
 import threading
+import time
 
 from .events import EventLog
 from .llm import Endpoint, LLMError, chat_json, chat_text
@@ -139,6 +140,9 @@ class LiveBackend:
         self.servers = servers
         self.roster = roster if roster is not None else load_roster()
         self.events = events if events is not None else EventLog(workspace.output / 'events.jsonl')
+        self.llm_log_path = workspace.output / 'llm-calls.ndjson'
+        self._llm_log_lock = threading.Lock()
+        self._llm_call_seq = 0
         self.memory = memory
         self.project_name = (project_name or '').strip() or workspace.output.name.strip() or 'project'
         self.run_id = (run_id or '').strip() or workspace.output.name.strip() or 'run'
@@ -272,6 +276,25 @@ class LiveBackend:
     def _usage(self, phase: str, agent_id: str | None = None):
         return lambda usage: self.events.record_usage(usage, phase=phase, agent_id=agent_id)
 
+    def _trace(self, phase: str, agent_id: str | None = None, *, task_id: str | None = None):
+        def record(entry: dict) -> None:
+            with self._llm_log_lock:
+                self._llm_call_seq += 1
+                row = {
+                    'seq': self._llm_call_seq,
+                    'seconds': round(time.perf_counter() - self.events.started, 3),
+                    'phase': phase,
+                    **({'agent_id': agent_id} if agent_id is not None else {}),
+                    **({'task_id': task_id} if task_id is not None else {}),
+                    **({'round': self._round} if self._round is not None else {}),
+                    **entry,
+                }
+                self.llm_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.llm_log_path.open('a', encoding='utf-8') as handle:
+                    handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+                    handle.flush()
+        return record
+
     def _task_worker(self, task: Task | str) -> AgentProfile:
         task_id, owner = (task.id, task.owner) if isinstance(task, Task) else (task, None)
         for idx, item in enumerate(self.tasks):
@@ -356,6 +379,7 @@ class LiveBackend:
                     self.config.worker, messages,
                     max_tokens=self.config.worker.max_tokens,
                     on_usage=self._usage('office_chat', recipient_id),
+                    on_trace=self._trace('office_chat', recipient_id, task_id=msg.task_id),
                 )
         except LLMError:
             return None
@@ -386,7 +410,8 @@ class LiveBackend:
             )
             for attempt in range(2):
                 raw = chat_json(self.config.planner, messages, 'project_plan', PLAN_SCHEMA,
-                                on_usage=self._usage('plan', lead.id))
+                                on_usage=self._usage('plan', lead.id),
+                                on_trace=self._trace('plan', lead.id))
                 try:
                     tasks, criteria = _parse_plan(raw)
                     break
@@ -516,7 +541,8 @@ class LiveBackend:
         try:
             with self._using_status(lead.id, 'planning'):
                 data = chat_json(endpoint, messages, 'task_escalation', ESCALATE_SCHEMA,
-                                 on_usage=self._usage('escalate', lead.id))
+                                 on_usage=self._usage('escalate', lead.id),
+                                 on_trace=self._trace('escalate', lead.id, task_id=task.id))
         except LLMError:
             self.set_idle()
             return {'action': 'abort', 'message': error_msg, 'new_owner': None}
@@ -635,6 +661,7 @@ class LiveBackend:
                     self.config.worker, owner_msgs,
                     max_tokens=self.config.worker.max_tokens,
                     on_usage=self._usage('peer_debate', owner_id),
+                    on_trace=self._trace('peer_debate', owner_id, task_id=task_id),
                 )
             post_turn(owner_id, reviewer.id, owner_reply)
             exchange = '\n'.join(f'- {turn["author"]}: {turn["text"]}' for turn in thread)
@@ -658,6 +685,7 @@ class LiveBackend:
                 decision = chat_json(
                     self.config.worker, rev_msgs, 'peer_debate_decision', PEER_DEBATE_SCHEMA,
                     on_usage=self._usage('peer_debate', reviewer.id),
+                    on_trace=self._trace('peer_debate', reviewer.id, task_id=task_id),
                 )
         except LLMError:
             return PeerComment(task_id, False, comments, reviewer_id=reviewer.id, thread=thread), debate_jids
@@ -716,7 +744,8 @@ class LiveBackend:
             try:
                 with self._using_status(reviewer.id, 'reviewing'):
                     data = chat_json(self.config.worker, messages, 'peer_review', PEER_REVIEW_SCHEMA,
-                                     on_usage=self._usage('peer_review', reviewer.id))
+                                     on_usage=self._usage('peer_review', reviewer.id),
+                                     on_trace=self._trace('peer_review', reviewer.id, task_id=task_id))
             except LLMError as error:
                 return PeerComment(task_id, False, [f'Peer review error: {error}'], reviewer_id=reviewer.id), []
             raw_comments = data.get('comments')
@@ -823,7 +852,8 @@ class LiveBackend:
         )
         try:
             data = chat_json(self.config.worker, messages, 'attribute_failure', ATTRIBUTE_SCHEMA,
-                             on_usage=self._usage('check_attribution'))
+                             on_usage=self._usage('check_attribution'),
+                             on_trace=self._trace('check_attribution'))
         except LLMError:
             return [self.tasks[-1].id]
         raw_ids = data.get('task_ids')
@@ -865,7 +895,8 @@ class LiveBackend:
                 user_prompt,
             )
             data = chat_json(self.config.planner, messages, 'final_review', FINAL_REVIEW_SCHEMA,
-                             on_usage=self._usage('review', reviewer.id))
+                             on_usage=self._usage('review', reviewer.id),
+                             on_trace=self._trace('review', reviewer.id))
             accepted = bool(data.get('accepted'))
             valid_ids, fallback_id = {task.id for task in self.tasks}, self.tasks[-1].id
             findings = []
@@ -925,7 +956,8 @@ class LiveBackend:
         with self._using_status(lead.id, 'coding'):
             try:
                 data = chat_json(self.config.planner, messages, 'conflict_resolution', CONFLICT_SCHEMA,
-                                 on_usage=self._usage('conflict', lead.id))
+                                 on_usage=self._usage('conflict', lead.id),
+                                 on_trace=self._trace('conflict', lead.id, task_id=task_id))
             except LLMError as error:
                 return fail(str(error))
             if not data.get('resolved') or not isinstance(data.get('files'), list):
@@ -1019,6 +1051,7 @@ class LiveBackend:
                         raw = chat_json(
                             endpoint, messages, 'memory_reflection', MEMORY_UPDATE_SCHEMA,
                             on_usage=self._usage('memory_reflection', profile.id),
+                            on_trace=self._trace('memory_reflection', profile.id),
                         )
                     except LLMError:
                         raw = None

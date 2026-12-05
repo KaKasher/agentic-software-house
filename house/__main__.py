@@ -137,6 +137,7 @@ def _build_live_report(result, brief: str, workspace: Workspace, backend: LiveBa
         usage=backend.events.usage_summary(),
         office_messages=[m.to_dict() for m in backend.office_messages],
         events_file=str(backend.events.path),
+        llm_calls_file=str(backend.llm_log_path),
         tasks=[asdict(task) for task in backend.tasks],
         acceptance_criteria=backend.acceptance_criteria,
         peer_comments={tid: asdict(c) for tid, c in backend.peer_comments.items()},
