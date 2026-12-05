@@ -1,16 +1,26 @@
 # Duck Software House — Interactive Voxel Studio UI
 
-Interactive isometric stacked-pixel-art web UI for `agentic-software-house`, where the 6 colleagues from `config/agents.json` live in a spacious `16 × 12` studio loft as animated voxel ducks working at chunky 90s CRT desks, chatting by the Kanban board, brewing espresso, and wading down a cedar dock to swim or nap beside an indoor courtyard pond.
+Interactive isometric stacked-pixel-art web UI for `agentic-software-house`, where the colleagues from `config/agents.json` live in a spacious `16 × 12` studio loft as animated voxel ducks working at chunky 90s CRT desks, chatting by the Kanban board, brewing espresso, and wading down a cedar dock to swim or nap beside an indoor courtyard pond.
 
-## Quick Start (Sandbox)
+The UI supports both standalone **Sandbox** mode (autonomous office simulation with scenarios and procedural audio) and connected **Runs** mode backed by `python3 -m house.web`.
 
-Requires Node.js 20+ (`npm install` only installs Vite + TypeScript; zero runtime dependencies).
+## Quick Start (Connected Backend + UI)
 
 ```sh
-# Install dev tooling (first time only)
+# Install frontend dev tooling (first time only; 0 runtime dependencies)
 npm install --prefix web
 
-# Launch live dev server at http://127.0.0.1:5173
+# Build production bundle into web/dist/ and start Python HTTP + SSE server
+npm run build --prefix web
+python3 -m house.web --host 127.0.0.1 --port 8765
+```
+
+Open `http://127.0.0.1:8765` and switch to **Runs** in the top bar (or open `?mode=runs`).
+
+For hot-reloading UI development against a running backend, start `python3 -m house.web` and then run:
+
+```sh
+# Launches Vite dev server at http://127.0.0.1:5173 with /api proxied to :8765
 npm run dev --prefix web
 
 # Typecheck & build production bundle into web/dist/
@@ -19,6 +29,13 @@ npm run build --prefix web
 # Preview the production bundle at http://127.0.0.1:4173
 npm run preview --prefix web
 ```
+
+### Connected Runs Features
+
+- **Live SSE & Replay Playback:** Streams active runs via `/api/runs/<id>/stream` (`EventSource` with `Last-Event-ID` resume) or replays historical runs (including nested compare arms) with play/pause, speed controls (`1×`–`16×`), timeline scrubber, and event stepping.
+- **Run Inspector Drawer:** Inspect **Feed**, **Board** (task graph & acceptance criteria), **Usage** (per-phase & per-agent tokens), **Brains** (unified thinking, tool calls/results, assistant outputs, and lazy-loaded LLM prompts), **Files** (candidate repository browser), and **Report** (`report.json` & server console logs).
+- **Colleague Inspector:** Switch any duck's card between **Bio** (actions, status, persona), **Brain** (interleaved timeline of that colleague's thinking, tool executions, LLM reasoning, and office messages), and **Memory** (persistent relationships, scores, recollections, and patterns from memory journals).
+- **Run Launcher & Team Editor:** Start or stop backend runs (`+ Run`) from project briefs or custom prompts, and add/edit/remove colleagues in `config/agents.json` (`Team` modal) with live roster synchronization.
 
 ### Controls & Shortcuts
 - **Zoom & Pan:** Scroll wheel / trackpad pinch zooms smoothly toward your cursor (up to `450%` at full native `1.0×` voxel resolution); click-and-drag pans freely across the full-bleed studio (`+` / `-` to zoom, `0` or `Fit` to reset view, 1-finger drag & 2-finger pinch on touch devices).
@@ -44,17 +61,20 @@ web/
 ├── index.html                  # App shell entry
 ├── package.json                # Vite + TypeScript scripts (0 runtime deps)
 ├── tsconfig.json               # Strict TypeScript config
-├── vite.config.ts              # Serves /assets/*_voxels.json in dev & copies into dist/
+├── vite.config.ts              # Serves assets in dev/build & proxies /api to :8765
 ├── src/
 │   ├── main.ts                 # Bootstrap, asset loading, pointer hit-testing, 60fps loop
+│   ├── api/
+│   │   └── studioClient.ts     # REST API client + RunEventStream (SSE) wrapper
 │   ├── audio/
 │   │   ├── duckVoices.ts       # Per-colleague stylized duck voice formant/pitch profiles
 │   │   ├── sfxSynth.ts         # Zero-dep Web Audio API procedural SFX synthesizer
 │   │   └── studioAudio.ts      # Mute persistence, spatial mix & snapshot diff audio director
 │   ├── types/
-│   │   └── studio.ts           # Shared interfaces (DuckEntity, SceneSnapshot, props, HUD)
+│   │   ├── studio.ts           # Core UI/sim interfaces (DuckEntity, SceneSnapshot, props, HUD)
+│   │   └── backend.ts          # Backend REST, SSE, BrainEntry, Memory & Launch interfaces
 │   ├── data/
-│   │   ├── roster.ts           # 6 colleagues synced with config/agents.json (extensible)
+│   │   ├── roster.ts           # Colleague profiles & mergeRosterFromBackend helper
 │   │   └── floorplan.ts        # Declarative 16×12 room layout, slots, spots & nav grid
 │   ├── engine/
 │   │   ├── cameraViewport.ts   # Smooth cursor-zoom, drag/pinch pan, bounds & duck-follow
@@ -64,12 +84,18 @@ web/
 │   │   └── sceneCompositor.ts  # Native 1.0× 2-tier baker, cutaway walls, full-bleed blit
 │   ├── sim/
 │   │   ├── pathfinder.ts       # Corner-safe 8-way A* with strict Cedar Duck Dock bridge
-│   │   └── sandboxSim.ts       # Autonomous personality behaviors, commands & 5 scenarios
+│   │   ├── sandboxSim.ts       # Sandbox simulation + backend snapshot/roster sync hooks
+│   │   └── runDirector.ts      # Event folding, replay scrubber, SSE & BrainEntry builder
 │   ├── ui/
-│   │   ├── hud.ts              # Floating tactile plaques, colleague dock & colleague card
+│   │   ├── hud.ts              # Floating plaques, colleague dock & inspector card (Bio/Brain/Memory)
+│   │   ├── brainRenderer.ts    # Expandable cards for thinking, tools, outputs & LLM prompts
+│   │   ├── runPanel.ts         # Run Inspector drawer (Feed/Board/Usage/Brains/Files/Report)
+│   │   ├── timelineBar.ts      # Bottom replay & live SSE playback scrubber
+│   │   ├── modals.ts           # Run Launcher & config/agents.json Team Roster editor modals
 │   │   └── inspectorCanvas.ts  # Live 1.0× drag-to-spin duck portrait canvas
 │   └── styles/
-│       └── studio.css          # Cozy parchment & #151220 ink theme, responsive mobile sheet
+│       ├── studio.css          # Cozy parchment & #151220 ink theme, responsive mobile sheet
+│       └── backend-ui.css      # Connected Runs mode panels, Brain cards, modals & timeline bar
 └── assets/
     ├── gallery.html            # Single-page preview switcher for all 21 standalone viewers
     ├── shared/                 # Shared voxel engine, palette, base duck rig & CDP verifier

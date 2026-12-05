@@ -1007,6 +1007,8 @@ class RunStore:
         for root_dir, dirnames, filenames in os.walk(candidate_dir):
             dirnames[:] = sorted(d for d in dirnames if d not in ('.git', '__pycache__', 'node_modules'))
             for fname in sorted(filenames):
+                if fname == '.git' or fname.endswith('.pyc'):
+                    continue
                 full = Path(root_dir) / fname
                 if not full.is_file():
                     continue

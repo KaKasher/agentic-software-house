@@ -701,6 +701,7 @@ export class RunDirector {
 
     const activeTaskByAgent: Record<string, string | null> = {};
     const statusTextByAgent: Record<string, string> = {};
+    const failedAgents = new Set<string>();
 
     const applyStatusesMap = (statuses: Record<string, string>) => {
       for (const [aid, rawState] of Object.entries(statuses)) {
@@ -869,6 +870,7 @@ export class RunDirector {
             t.commit = commit;
           }
           if (aid) {
+            failedAgents.add(aid);
             activeTaskByAgent[aid] = null;
             statusTextByAgent[aid] = `Committed ${tid}`;
             const d = drafts.get(aid);
@@ -903,6 +905,7 @@ export class RunDirector {
           kanban = 'rework_alert';
           gpuRack = 'error';
           if (aid) {
+            failedAgents.add(aid);
             activeTaskByAgent[aid] = null;
             statusTextByAgent[aid] = `Failed ${tid}: ${shortSnippet(errText, 64)}`;
             const deskId = this.deskById.get(aid);
@@ -1193,11 +1196,12 @@ export class RunDirector {
             gpuRack = 'error';
             confettiActive = false;
             for (const [aid, d] of drafts) {
-              d.status = 'idle';
+              const showFail = failedAgents.has(aid) || (failedAgents.size === 0 && aid === 'ewa-borsuk');
+              d.status = showFail ? 'failed' : 'idle';
               d.goalLabel = status;
               d.statusLine = `Run ended (${status})`;
-              d.bubble = { kind: 'fail', text: 'Stopped' };
-              d.targetSpot = 'lounge';
+              d.bubble = showFail ? { kind: 'fail', text: 'Fail' } : { kind: 'none' };
+              d.targetSpot = showFail ? 'desk' : 'lounge';
               d.lastLog = `Run finished (${status})`;
               d.lastLogSec = ev.seconds;
               statusTextByAgent[aid] = d.statusLine;

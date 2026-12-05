@@ -69,13 +69,16 @@ def http_json(url: str, method: str = 'GET', payload: dict | None = None) -> tup
         return err.code, body
 
 
-def _make_sample_run(runs_dir: Path, run_id: str, *, include_llm: bool = True) -> Path:
+def _make_sample_run(runs_dir: Path, run_id: str, *, include_llm: bool = True, git_worktree_file: bool = False) -> Path:
     run_dir = runs_dir / run_id
     (run_dir / 'worker-logs').mkdir(parents=True, exist_ok=True)
     (run_dir / 'candidate' / 'src').mkdir(parents=True, exist_ok=True)
     (run_dir / 'candidate' / 'src' / 'app.py').write_text('def hello():\n    return "hi"\n', encoding='utf-8')
-    (run_dir / 'candidate' / '.git').mkdir(parents=True, exist_ok=True)
-    (run_dir / 'candidate' / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
+    if git_worktree_file:
+        (run_dir / 'candidate' / '.git').write_text('gitdir: /tmp/mock-worktree\n', encoding='utf-8')
+    else:
+        (run_dir / 'candidate' / '.git').mkdir(parents=True, exist_ok=True)
+        (run_dir / 'candidate' / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
 
     events = [
         {'seq': 1, 'seconds': 0.01, 'type': 'phase_changed', 'data': {'phase': 'plan'}},
@@ -221,7 +224,7 @@ class WebServerTests(unittest.TestCase):
             root = Path(temp)
             with running_web_server(root) as (base_url, runs_dir, _roster, _mem, _static):
                 _make_sample_run(runs_dir, 'run-alpha', include_llm=True)
-                _make_sample_run(runs_dir, 'compare-suite/with-personas', include_llm=False)
+                _make_sample_run(runs_dir, 'compare-suite/with-personas', include_llm=False, git_worktree_file=True)
 
                 st, runs_payload = http_json(f'{base_url}/api/runs')
                 self.assertEqual(st, 200)
@@ -229,11 +232,12 @@ class WebServerTests(unittest.TestCase):
                 self.assertIn('run-alpha', ids)
                 self.assertIn('compare-suite/with-personas', ids)
 
-                # Detail for nested compare arm without llm-calls.ndjson
+                # Detail for nested compare arm without llm-calls.ndjson (and with worktree .git file skipped)
                 st_cmp, detail_cmp = http_json(f'{base_url}/api/runs/compare-suite%2Fwith-personas')
                 self.assertEqual(st_cmp, 200)
                 self.assertEqual(detail_cmp['summary']['id'], 'compare-suite/with-personas')
                 self.assertEqual(detail_cmp['llm_calls_count'], 0)
+                self.assertEqual([f['path'] for f in detail_cmp['candidate_files']], ['src/app.py'])
 
                 # Empty llm-calls list cleanly when absent
                 st_llm0, llm0 = http_json(f'{base_url}/api/runs/compare-suite%2Fwith-personas/llm-calls')
@@ -281,6 +285,8 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(st_bad, 400)
                 st_git, _ = http_json(f'{base_url}/api/runs/run-alpha/candidate/file?path=.git/HEAD')
                 self.assertEqual(st_git, 400)
+                st_git_file, _ = http_json(f'{base_url}/api/runs/compare-suite%2Fwith-personas/candidate/file?path=.git')
+                self.assertEqual(st_git_file, 400)
 
                 # Worker step parser truncation edge case
                 big = parse_worker_step({'type': 'tool_execution_end', 'toolName': 'read', 'result': 'x' * 20000}, 0)

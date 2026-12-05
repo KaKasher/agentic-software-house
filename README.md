@@ -72,12 +72,28 @@ python3 -m house.compare --brief projects/csv-reconciliation.md --manage-servers
 
 This writes per-variant runs plus `comparison.json` comparing acceptance rate, elapsed time, token use, rework, office messages, and peer-review influence.
 
+## Duck Studio Web UI
+
+Launch the Duck Studio web server to watch live runs over SSE, scrub historical replays, inspect agent thinking/tool calls/LLM prompts, explore candidate files and persistent memory journals, launch or stop runs, and edit `config/agents.json`:
+
+```sh
+# 1. Build the static frontend bundle into web/dist/
+npm install --prefix web
+npm run build --prefix web
+
+# 2. Start the zero-dependency Python web + SSE server
+python3 -m house.web --host 127.0.0.1 --port 8765
+```
+
+For hot-reloading UI development alongside the backend, run `python3 -m house.web` in one terminal and `npm run dev --prefix web` in another (Vite proxies `/api/*` to `http://127.0.0.1:8765`). See [`web/README.md`](web/README.md) for details.
+
 ## Where things live
 
-- `house/` contains the orchestrator, Git worktree handling, CLI, and worker backends.
+- `house/` contains the orchestrator, Git worktree handling, CLI, worker backends, and the HTTP/SSE web server (`house/web.py`).
 - `harness/pi/` contains the Pi worker and its optional Node.js dependencies.
+- `web/` contains the interactive isometric Duck Studio frontend (Sandbox + connected Runs mode).
 - `examples/checkout/` contains the seed project and acceptance tests.
-- `tests/` checks the orchestration, Git behavior, and live worker integration.
+- `tests/` checks the orchestration, Git behavior, live worker integration, and web API/SSE endpoints.
 - `docs/` contains the [architecture and roadmap](docs/architecture.md) and [model experiments](docs/model-experiments.md).
 - `models/` and `.tools/` contain local weights, benchmark outputs, and runtimes when present.
 

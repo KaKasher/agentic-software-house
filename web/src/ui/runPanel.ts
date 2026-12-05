@@ -124,7 +124,9 @@ export class RunPanel {
     }
 
     this.scrollEl = el('div', 'panel-scroll');
-    this.panelEl.append(header, tabsRow, this.scrollEl);
+    const drawerHandle = el('div', 'drawer-handle');
+    drawerHandle.setAttribute('aria-hidden', 'true');
+    this.panelEl.append(drawerHandle, header, tabsRow, this.scrollEl);
 
     mountEl.append(this.backdropEl, this.panelEl);
     this.setTab('feed');

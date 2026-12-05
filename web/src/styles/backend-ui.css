@@ -99,6 +99,13 @@
   width: 396px;
 }
 
+@media (min-width: 769px) {
+  .inspector-card.is-wide-tab,
+  .inspector-card.is-runs-mode {
+    max-height: calc(100dvh - 184px);
+  }
+}
+
 .inspector-tabs {
   flex: 0 0 auto;
   display: grid;
@@ -957,8 +964,22 @@
 }
 
 @media (max-width: 768px) {
+  .floor-label {
+    display: none;
+  }
+
+  .brand-plaque {
+    gap: 5px;
+    padding: 4px 7px 4px 6px;
+  }
+
+  .mode-switch-btn {
+    padding: 2px 6px;
+    font-size: 10.5px;
+  }
+
   .timeline-bar {
-    bottom: calc(114px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(126px + env(safe-area-inset-bottom, 0px));
     flex-wrap: wrap;
     justify-content: center;
     padding: 5px 7px;
@@ -998,6 +1019,10 @@
     z-index: 40;
     transform: translateY(108%);
     opacity: 1;
+  }
+
+  .run-panel-header {
+    padding: 5px 11px 8px;
   }
 
   .run-panel.is-open {

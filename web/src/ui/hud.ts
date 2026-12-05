@@ -819,6 +819,7 @@ export class StudioHud {
     this.runsBarTrayEl.classList.toggle('is-hidden-el', mode !== 'runs');
     this.cmdSectionEl.classList.toggle('is-hidden-el', mode !== 'sandbox');
     this.runAgentBoxEl.classList.toggle('is-hidden-el', mode !== 'runs');
+    this.inspectorCardEl.classList.toggle('is-runs-mode', mode === 'runs');
     this.lastRunAgentSig = '';
     this.lastBrainSig = '';
     this.lastMemorySig = '';
