@@ -104,6 +104,7 @@ def _start_managed_servers(stack: ExitStack, worker_ep: Endpoint, planner_ep: En
 
 
 def _record_run_finished(backend: LiveBackend, result) -> None:
+    backend.set_idle()
     backend.events.record(
         'run_finished',
         audience=backend.roster.ids(),

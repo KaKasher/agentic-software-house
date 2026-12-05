@@ -547,6 +547,10 @@ class LivePipelineTests(unittest.TestCase):
             self.assertNotIn('<<<<<<<', merged)
             self.assertEqual(len(backend.conflicts_resolved), 1)
             self.assertEqual(backend.conflicts_resolved[0]['paths'], ['shared.py'])
+            conflict_events = [json.loads(line) for line in (workspace.output / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+            conflict_statuses = [e['data']['statuses'] for e in conflict_events if e['type'] == 'colleague_status']
+            self.assertTrue(any(s['ewa-borsuk'] == 'coding' for s in conflict_statuses))
+            self.assertTrue(all(v == 'idle' for v in conflict_statuses[-1].values()))
 
     def test_conflict_resolver_rejects_unsafe_paths_and_falls_back_to_rework(self):
         bad_payloads = [
@@ -924,6 +928,12 @@ class LivePipelineTests(unittest.TestCase):
                 'check_finished', 'final_reviewed', 'run_finished',
             ):
                 self.assertIn(expected, event_types)
+            office_statuses = [e['data']['statuses'] for e in events if e['type'] == 'colleague_status']
+            self.assertTrue(any(
+                s['marek-marucha'] == 'talking' and s['zaneta-zaba'] == 'coding'
+                for s in office_statuses
+            ))
+            self.assertTrue(all(v == 'idle' for v in office_statuses[-1].values()))
 
             usage = report['usage']
             self.assertEqual(usage['total'], {'prompt_tokens': 340, 'completion_tokens': 88, 'total_tokens': 428})
@@ -1031,6 +1041,11 @@ class LivePipelineTests(unittest.TestCase):
             events1 = [json.loads(line) for line in (ws1.output / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
             debate_events = [e for e in events1 if e['type'] == 'peer_debate_turn']
             self.assertEqual(len(debate_events), 3)
+            debate_statuses = [e['data']['statuses'] for e in events1 if e['type'] == 'colleague_status']
+            self.assertTrue(any(s[pc1.reviewer_id] == 'reviewing' for s in debate_statuses))
+            self.assertTrue(any(s['michal-taczka'] == 'talking' for s in debate_statuses))
+            self.assertTrue(any(s[pc1.reviewer_id] == 'talking' for s in debate_statuses))
+            self.assertTrue(all(v == 'idle' for v in debate_statuses[-1].values()))
             mem_debate = [ev for ev in mem.events.values() if ev.event_type == 'peer_debate_turn']
             self.assertEqual(len(mem_debate), 3)
             self.assertIn('tomek-wrobel', mem_debate[0].audience)
@@ -1144,6 +1159,13 @@ class LivePipelineTests(unittest.TestCase):
             ))
             events1 = [json.loads(line) for line in (ws1.output / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
             self.assertTrue(any(e['type'] == 'task_escalated' and e['data']['action'] == 'reassign' for e in events1))
+            esc_seq = next(e['seq'] for e in events1 if e['type'] == 'task_escalated')
+            plan_seq = next(e['seq'] for e in events1 if e['type'] == 'plan_created')
+            self.assertTrue(any(
+                e['type'] == 'colleague_status' and plan_seq < e['seq'] < esc_seq
+                and e['data']['statuses']['ewa-borsuk'] == 'planning'
+                for e in events1
+            ))
             # Default escalate_with_planner=False must not hit planner endpoint for escalation
             self.assertFalse(any(r['schema'] == 'task_escalation' for r in planner_reqs))
 
@@ -1183,6 +1205,9 @@ class LivePipelineTests(unittest.TestCase):
             self.assertFalse(res4.success)
             self.assertEqual((res4.status, res4.rounds), ('worker_failed', 1))
             self.assertEqual(b4.escalations[0]['action'], 'abort')
+            events4 = [json.loads(line) for line in (ws4.output / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+            abort_statuses = [e['data']['statuses'] for e in events4 if e['type'] == 'colleague_status']
+            self.assertTrue(all(v == 'idle' for v in abort_statuses[-1].values()))
 
             before_worker = len(worker_reqs)
             env_decision = b4.escalate('brief', Task('flaky', 'desc', owner='michal-taczka'),
@@ -1210,6 +1235,11 @@ class LivePipelineTests(unittest.TestCase):
                     {'accepted': True, 'findings': []},
                     usage={'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15},
                 )
+            if req['schema'] == 'memory_reflection':
+                return 200, _chat_reply(
+                    {'updates': []},
+                    usage={'prompt_tokens': 5, 'completion_tokens': 3, 'total_tokens': 8},
+                )
             return 400, {'error': f"unexpected planner schema {req['schema']}"}
 
         def worker_handler(req):
@@ -1229,6 +1259,7 @@ class LivePipelineTests(unittest.TestCase):
             seed.mkdir()
             ws = Workspace(seed, root / 'run-status')
             log_path = root / 'workers.ndjson'
+            mem = MemoryJournal(root / 'mem.jsonl')
             cfg = LiveConfig(
                 planner=Endpoint(planner_url, 'p', timeout=10.0),
                 worker=Endpoint(worker_url, 'w', timeout=10.0),
@@ -1236,34 +1267,90 @@ class LivePipelineTests(unittest.TestCase):
             )
             env = {'PATH': str(root) + os.pathsep + os.environ['PATH'], 'LIVE_TEST_WORKER_LOG': str(log_path)}
             with patch.dict(os.environ, env):
-                backend = LiveBackend(cfg, ws, emit=lambda _: None)
+                backend = LiveBackend(cfg, ws, memory=mem, project_name='status-proj', run_id='r1', emit=lambda _: None)
                 result = run_project('Build core and cli', backend, ws, max_rounds=2, max_workers=2, emit=lambda _: None)
+                backend.finalize_memory(result)
             self.assertTrue(result.success)
 
             events = [json.loads(line) for line in (ws.output / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
-            status_snapshots = [e['data']['statuses'] for e in events if e['type'] == 'colleague_status']
-            self.assertEqual(len(status_snapshots), 5)
+            status_events = [e for e in events if e['type'] == 'colleague_status']
+            status_snapshots = [e['data']['statuses'] for e in status_events]
             # No consecutive duplicate snapshots
             for prev, curr in zip(status_snapshots, status_snapshots[1:]):
                 self.assertNotEqual(prev, curr)
-            # 1. plan: Ewa planning, others idle
+            # 1. plan: Ewa planning, then all idle on exit
             self.assertEqual(status_snapshots[0]['ewa-borsuk'], 'planning')
             self.assertEqual(status_snapshots[0]['zaneta-zaba'], 'idle')
-            # 2. batch 1 (core running, cli waiting_on_dep)
-            self.assertEqual(status_snapshots[1]['zaneta-zaba'], 'coding')
-            self.assertEqual(status_snapshots[1]['michal-taczka'], 'waiting_on_dep')
-            self.assertEqual(status_snapshots[1]['ewa-borsuk'], 'idle')
-            # 3. batch 2 (cli running)
-            self.assertEqual(status_snapshots[2]['michal-taczka'], 'coding')
-            self.assertEqual(status_snapshots[2]['zaneta-zaba'], 'idle')
-            # 4. peer_review: reviewers reviewing
-            self.assertEqual(status_snapshots[3]['michal-taczka'], 'reviewing')
-            self.assertEqual(status_snapshots[3]['zaneta-zaba'], 'reviewing')
-            # 5. final review: Tomek reviewing
-            self.assertEqual(status_snapshots[4]['tomek-wrobel'], 'reviewing')
-            self.assertEqual(status_snapshots[4]['michal-taczka'], 'idle')
+            self.assertTrue(all(v == 'idle' for v in status_snapshots[1].values()))
+            # 2. batch 1: core running, cli waiting_on_dep; then core finishes while cli still waiting_on_dep
+            self.assertEqual(status_snapshots[2]['zaneta-zaba'], 'coding')
+            self.assertEqual(status_snapshots[2]['michal-taczka'], 'waiting_on_dep')
+            self.assertEqual(status_snapshots[3]['zaneta-zaba'], 'idle')
+            self.assertEqual(status_snapshots[3]['michal-taczka'], 'waiting_on_dep')
+            # 3. batch 2: cli running, then all idle on exit
+            self.assertEqual(status_snapshots[4]['michal-taczka'], 'coding')
+            self.assertEqual(status_snapshots[4]['zaneta-zaba'], 'idle')
+            self.assertTrue(all(v == 'idle' for v in status_snapshots[5].values()))
+            # 4. peer_review: each reviewer enters reviewing, everyone idle before check_finished
+            check_seq = next(e['seq'] for e in events if e['type'] == 'check_finished')
+            before_check = [e['data']['statuses'] for e in status_events if e['seq'] < check_seq]
+            self.assertTrue(any(s['michal-taczka'] == 'reviewing' for s in before_check))
+            self.assertTrue(any(s['zaneta-zaba'] == 'reviewing' for s in before_check))
+            self.assertTrue(all(v == 'idle' for v in before_check[-1].values()))
+            # 5. final review: Tomek reviewing, then returns to idle; reflection shows 'reflecting', ends all idle
+            after_check = [e['data']['statuses'] for e in status_events if e['seq'] > check_seq]
+            self.assertEqual(after_check[0]['tomek-wrobel'], 'reviewing')
+            self.assertTrue(all(v == 'idle' for v in after_check[1].values()))
+            self.assertTrue(any('reflecting' in s.values() for s in after_check[2:]))
+            self.assertTrue(all(v == 'idle' for v in status_snapshots[-1].values()))
             # Zero LLM tokens attributed to status tracking
             self.assertNotIn('colleague_status', backend.events.usage_summary()['by_phase'])
+
+            # 6. Parallel batch early finish: faster worker flips to idle while slower worker is still coding
+            ws_par = Workspace(seed, root / 'run-parallel-status')
+            b_par = LiveBackend(cfg, ws_par, emit=lambda _: None)
+            b_par.tasks = [
+                Task('fast', 'Fast task', owner='zaneta-zaba'),
+                Task('slow', 'Slow task', owner='michal-taczka'),
+            ]
+            both_started = threading.Barrier(2)
+            early_idle_seen = threading.Event()
+            orig_record = b_par.events.record
+
+            def spy_record(event_type, **kwargs):
+                ev = orig_record(event_type, **kwargs)
+                if event_type == 'colleague_status':
+                    st = (kwargs.get('data') or {}).get('statuses') or {}
+                    if st.get('zaneta-zaba') == 'idle' and st.get('michal-taczka') == 'coding':
+                        early_idle_seen.set()
+                return ev
+
+            def fake_run(task, path, feedback, **_kwargs):
+                both_started.wait(timeout=5.0)
+                if task.id == 'slow':
+                    self.assertTrue(early_idle_seen.wait(timeout=5.0), 'fast worker did not flip to idle early')
+                (Path(path) / f'{task.id}.py').write_text('OK = True\n', encoding='utf-8')
+                return None
+
+            b_par.events.record = spy_record
+            b_par.runner.run = fake_run
+            wt_fast = ws_par.start_task('fast', [])
+            wt_slow = ws_par.start_task('slow', [])
+            b_par.on_batch(['fast', 'slow'], [])
+            t1 = threading.Thread(target=b_par.work, args=(b_par.tasks[0], wt_fast, []))
+            t2 = threading.Thread(target=b_par.work, args=(b_par.tasks[1], wt_slow, []))
+            t1.start()
+            t2.start()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+            self.assertTrue(early_idle_seen.is_set())
+            par_statuses = [
+                e['data']['statuses'] for e in b_par.events.events if e['type'] == 'colleague_status'
+            ]
+            self.assertEqual(
+                [(s['zaneta-zaba'], s['michal-taczka']) for s in par_statuses],
+                [('coding', 'coding'), ('idle', 'coding'), ('idle', 'idle')],
+            )
 
     def test_cli_new_flags_validation_and_forwarding(self):
         for argv in (
