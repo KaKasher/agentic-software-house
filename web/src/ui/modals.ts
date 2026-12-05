@@ -39,6 +39,7 @@ export class StudioModals {
   private readonly footerEl: HTMLDivElement;
 
   private activeKind: ModalKind = null;
+  private launchBackend: 'live' | 'pi' | 'scripted' = 'live';
   private runsSearch = '';
   private runsCache: RunSummary[] = [];
   private projectsCache: ProjectTemplate[] = [];
@@ -87,6 +88,7 @@ export class StudioModals {
 
   async open(kind: Exclude<ModalKind, null>): Promise<void> {
     this.activeKind = kind;
+    this.runsSearch = '';
     this.rosterBanner = null;
     this.launchError = null;
     this.backdropEl.classList.add('is-open');
@@ -165,72 +167,119 @@ export class StudioModals {
     this.bodyEl.textContent = '';
     this.footerEl.textContent = '';
 
+    const searchRow = el('div', 'filter-strip');
     const search = el('input', 'studio-input');
     search.type = 'search';
     search.placeholder = 'Filter runs by ID, status, or brief…';
+    search.setAttribute('aria-label', 'Filter runs by ID, status, or brief');
     search.value = this.runsSearch;
-    search.addEventListener('input', () => {
-      this.runsSearch = search.value;
-      this.renderRunsList();
-    });
-    this.bodyEl.append(search);
+    search.style.flex = '1 1 200px';
 
-    const q = this.runsSearch.trim().toLowerCase();
-    const list = this.runsCache.filter((r) => {
-      if (!q) return true;
-      return `${r.id} ${r.status} ${r.backend} ${r.brief}`.toLowerCase().includes(q);
-    });
+    const countBadge = el('span', 'mono-badge');
+    const clearBtn = el('button', 'tactile-btn', 'Clear');
+    clearBtn.type = 'button';
 
-    if (list.length === 0) {
-      this.bodyEl.append(el('p', 'studio-body-text', 'No matching runs found under runs/.'));
-      return;
-    }
+    searchRow.append(search, countBadge, clearBtn);
 
-    for (const r of list) {
-      const card = el('div', 'studio-card is-clickable');
-      card.addEventListener('click', () => {
-        this.close();
-        this.callbacks.onSelectRun(r.id);
+    const listContainer = el('div', 'inspector-tab-pane');
+    this.bodyEl.append(searchRow, listContainer);
+
+    const populateList = () => {
+      listContainer.textContent = '';
+      const q = this.runsSearch.trim().toLowerCase();
+      const list = this.runsCache.filter((r) => {
+        if (!q) return true;
+        return `${r.id} ${r.status} ${r.backend} ${r.brief} ${r.error ?? ''}`.toLowerCase().includes(q);
       });
 
-      const head = el('div', 'studio-card-head');
-      const left = el('div', 'studio-card-title');
-      const dot = el('span', 'status-dot');
-      if (r.is_live_managed) dot.classList.add('is-live');
-      else if (r.success === true) dot.classList.add('is-pass');
-      else if (r.success === false) dot.classList.add('is-fail');
-      else dot.classList.add('is-warn');
+      countBadge.textContent = q
+        ? `Showing ${list.length}/${this.runsCache.length}`
+        : `${this.runsCache.length} runs`;
+      clearBtn.classList.toggle('is-hidden-el', !q);
 
-      const stTone = r.is_live_managed ? 'is-info' : r.success === true ? 'is-pass' : r.success === false ? 'is-fail' : 'is-warn';
-      left.append(dot, el('span', undefined, r.id), el('span', `mono-badge ${stTone}`, r.status), el('span', 'mono-badge', r.backend));
-
-      const right = el('div', 'studio-card-title');
-      if (r.tasks_total > 0) {
-        right.append(el('span', 'mono-badge', `${r.tasks_completed}/${r.tasks_total} tasks`));
-      }
-      if (r.seconds !== null) {
-        right.append(el('span', 'mono-badge', formatTimeSec(r.seconds)));
-      }
-      if (r.usage?.total.total_tokens) {
-        right.append(el('span', 'mono-badge', `${formatTokens(r.usage.total.total_tokens)} tok`));
-      }
-      head.append(left, right);
-      card.append(head);
-
-      if (r.brief) {
-        const snippet = r.brief.length > 160 ? r.brief.slice(0, 159) + '…' : r.brief;
-        card.append(el('p', 'studio-body-text', snippet));
+      if (list.length === 0) {
+        listContainer.append(el('p', 'studio-body-text', 'No matching runs found under runs/.'));
+        return;
       }
 
-      const tags = el('div', 'filter-strip');
-      if (r.has_events) tags.append(el('span', 'mono-badge', `${r.event_count} events`));
-      if (r.has_worker_logs) tags.append(el('span', 'mono-badge is-info', 'Worker Logs'));
-      if (r.has_llm_calls) tags.append(el('span', 'mono-badge is-think', 'LLM Trace'));
-      if (r.has_memory) tags.append(el('span', 'mono-badge is-warn', 'Memory'));
-      if (tags.childElementCount > 0) card.append(tags);
+      for (const r of list) {
+        const card = el('div', 'studio-card is-clickable');
+        card.addEventListener('click', () => {
+          this.close();
+          this.callbacks.onSelectRun(r.id);
+        });
 
-      this.bodyEl.append(card);
-    }
+        const head = el('div', 'studio-card-head');
+        const left = el('div', 'studio-card-title');
+        const dot = el('span', 'status-dot');
+        if (r.is_live_managed) dot.classList.add('is-live');
+        else if (r.success === true) dot.classList.add('is-pass');
+        else if (r.success === false) dot.classList.add('is-fail');
+        else dot.classList.add('is-warn');
+
+        const stTone = r.is_live_managed ? 'is-info' : r.success === true ? 'is-pass' : r.success === false ? 'is-fail' : 'is-warn';
+        left.append(dot, el('span', undefined, r.id), el('span', `mono-badge ${stTone}`, r.status), el('span', 'mono-badge', r.backend));
+
+        const right = el('div', 'studio-card-title');
+        if (r.tasks_total > 0) {
+          right.append(el('span', 'mono-badge', `${r.tasks_completed}/${r.tasks_total} tasks`));
+        }
+        if (r.seconds !== null) {
+          right.append(el('span', 'mono-badge', formatTimeSec(r.seconds)));
+        }
+        if (r.usage?.total.total_tokens) {
+          right.append(el('span', 'mono-badge', `${formatTokens(r.usage.total.total_tokens)} tok`));
+        }
+        head.append(left, right);
+        card.append(head);
+
+        if (r.error) {
+          const errSnippet = r.error.length > 120 ? r.error.slice(0, 119) + '…' : r.error;
+          card.append(el('div', r.status === 'crashed' ? 'error-banner' : 'warn-banner', errSnippet));
+        }
+
+        if (r.brief) {
+          const snippet = r.brief.length > 160 ? r.brief.slice(0, 159) + '…' : r.brief;
+          card.append(el('p', 'studio-body-text', snippet));
+        }
+
+        const tags = el('div', 'filter-strip');
+        if (r.has_events) tags.append(el('span', 'mono-badge', `${r.event_count} events`));
+        if (r.has_worker_logs) tags.append(el('span', 'mono-badge is-info', 'Worker Logs'));
+        if (r.has_llm_calls) tags.append(el('span', 'mono-badge is-think', 'LLM Trace'));
+        if (r.has_memory) tags.append(el('span', 'mono-badge is-warn', 'Memory'));
+        if (tags.childElementCount > 0) card.append(tags);
+
+        listContainer.append(card);
+      }
+    };
+
+    search.addEventListener('input', () => {
+      this.runsSearch = search.value;
+      populateList();
+    });
+    clearBtn.addEventListener('click', () => {
+      this.runsSearch = '';
+      search.value = '';
+      populateList();
+      search.focus();
+    });
+
+    populateList();
+  }
+
+  private makeLabeledField(
+    inputId: string,
+    labelText: string,
+    control: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+    fullWidth = false
+  ): HTMLDivElement {
+    const field = el('div', fullWidth ? 'form-field is-full' : 'form-field');
+    const lbl = el('label', 'form-label', labelText);
+    lbl.htmlFor = inputId;
+    control.id = inputId;
+    field.append(lbl, control);
+    return field;
   }
 
   private renderLaunchForm(): void {
@@ -241,20 +290,45 @@ export class StudioModals {
     const srvCard = el('div', 'studio-card');
     const srvHead = el('div', 'studio-card-head');
     const srvTitle = el('div', 'studio-card-title');
-    const wOk = Boolean(this.serversCache?.worker.healthy);
-    const pOk = Boolean(this.serversCache?.planner.healthy);
-    const canManage = Boolean(this.serversCache?.local_binaries.can_manage_servers);
-    srvTitle.append(
-      el('span', 'mono-badge ' + (wOk ? 'is-pass' : 'is-warn'), `Worker :8080 ${wOk ? 'UP' : 'DOWN'}`),
-      el('span', 'mono-badge ' + (pOk ? 'is-pass' : 'is-warn'), `Planner :8082 ${pOk ? 'UP' : 'DOWN'}`),
-      el('span', 'mono-badge ' + (canManage ? 'is-info' : ''), canManage ? 'Managed GPU Ready' : 'External Servers')
-    );
+    const fillServerBadges = (srv: ServerStatusResponse | null) => {
+      srvTitle.textContent = '';
+      const wOk = Boolean(srv?.worker.healthy);
+      const wBusy = Boolean(srv?.worker.port_in_use && !wOk);
+      const pOk = Boolean(srv?.planner.healthy);
+      const pBusy = Boolean(srv?.planner.port_in_use && !pOk);
+      const canManage = Boolean(srv?.local_binaries.can_manage_servers);
+
+      const wBadge = el(
+        'span',
+        'mono-badge ' + (wOk ? 'is-pass' : 'is-warn'),
+        `Worker :8080 ${wOk ? 'UP' : wBusy ? 'BUSY (auto-port)' : 'DOWN'}`
+      );
+      if (wBusy) {
+        wBadge.title = 'Port 8080 is occupied by another process; Manage Servers will automatically pick a free port.';
+      }
+      const pBadge = el(
+        'span',
+        'mono-badge ' + (pOk ? 'is-pass' : 'is-warn'),
+        `Planner :8082 ${pOk ? 'UP' : pBusy ? 'BUSY (auto-port)' : 'DOWN'}`
+      );
+      if (pBusy) {
+        pBadge.title = 'Port 8082 is occupied; Manage Servers will automatically pick a free port.';
+      }
+      const mBadge = el(
+        'span',
+        'mono-badge ' + (canManage ? 'is-info' : ''),
+        canManage ? 'Managed GPU Ready' : 'External Servers'
+      );
+      srvTitle.append(wBadge, pBadge, mBadge);
+    };
+    fillServerBadges(this.serversCache);
+
     const probeBtn = el('button', 'tactile-btn', 'Probe');
     probeBtn.type = 'button';
     probeBtn.addEventListener('click', () => {
       void this.api.getServerStatus().then((res) => {
         this.serversCache = res;
-        if (this.activeKind === 'launch') this.renderLaunchForm();
+        if (this.activeKind === 'launch') fillServerBadges(res);
       });
     });
     srvHead.append(srvTitle, probeBtn);
@@ -265,11 +339,12 @@ export class StudioModals {
       this.bodyEl.append(el('div', 'error-banner', this.launchError));
     }
 
+    const modeNoticeEl = el('div', 'studio-card is-hidden-el');
+    this.bodyEl.append(modeNoticeEl);
+
     const form = el('div', 'form-grid');
 
     // Template picker
-    const tplField = el('div', 'form-field');
-    tplField.append(el('label', 'form-label', 'Project Template'));
     const tplSelect = el('select', 'studio-select');
     const customOpt = el('option', undefined, 'Custom Brief…');
     customOpt.value = '__custom__';
@@ -279,55 +354,52 @@ export class StudioModals {
       opt.value = p.id;
       tplSelect.append(opt);
     }
-    tplField.append(tplSelect);
+    const tplField = this.makeLabeledField('launch-template', 'Project Template', tplSelect);
 
     // Backend
-    const backendField = el('div', 'form-field');
-    backendField.append(el('label', 'form-label', 'Backend'));
     const backendSelect = el('select', 'studio-select');
     for (const b of ['live', 'pi', 'scripted'] as const) {
-      const opt = el('option', undefined, b === 'live' ? 'live (Full LLM + Pi + Review)' : b === 'pi' ? 'pi (Checkout + Pi Workers)' : 'scripted (Fast Checkout Demo)');
+      const opt = el(
+        'option',
+        undefined,
+        b === 'live'
+          ? 'live (Full LLM + Pi + Review)'
+          : b === 'pi'
+            ? 'pi (Checkout + Pi Workers)'
+            : 'scripted (Fast Checkout Demo)'
+      );
       opt.value = b;
       backendSelect.append(opt);
     }
-    backendField.append(backendSelect);
+    backendSelect.value = this.launchBackend;
+    const backendField = this.makeLabeledField('launch-backend', 'Backend', backendSelect);
 
     // Run Name
-    const nameField = el('div', 'form-field');
-    nameField.append(el('label', 'form-label', 'Run ID / Name (optional)'));
     const nameInput = el('input', 'studio-input');
     nameInput.placeholder = 'e.g. demo-csv-recon';
-    nameField.append(nameInput);
+    const nameField = this.makeLabeledField('launch-run-name', 'Run ID / Name (optional)', nameInput);
 
     // Check Command
-    const checkField = el('div', 'form-field');
-    checkField.append(el('label', 'form-label', 'Acceptance Check (--check)'));
     const checkInput = el('input', 'studio-input');
-    checkInput.placeholder = 'e.g. python3 -m unittest discover -v';
-    checkField.append(checkInput);
+    checkInput.placeholder = 'Optional test command (blank for greenfield)';
+    const checkField = this.makeLabeledField('launch-check-cmd', 'Acceptance Check (--check)', checkInput);
 
     // Workers + Rounds
-    const workersField = el('div', 'form-field');
-    workersField.append(el('label', 'form-label', 'Workers (1–4)'));
     const workersInput = el('input', 'studio-input');
     workersInput.type = 'number';
     workersInput.min = '1';
     workersInput.max = '4';
     workersInput.value = '1';
-    workersField.append(workersInput);
+    const workersField = this.makeLabeledField('launch-workers', 'Workers (1–4)', workersInput);
 
-    const roundsField = el('div', 'form-field');
-    roundsField.append(el('label', 'form-label', 'Max Rounds (1–10)'));
     const roundsInput = el('input', 'studio-input');
     roundsInput.type = 'number';
     roundsInput.min = '1';
     roundsInput.max = '10';
     roundsInput.value = '3';
-    roundsField.append(roundsInput);
+    const roundsField = this.makeLabeledField('launch-rounds', 'Max Rounds (1–10)', roundsInput);
 
     // Brief Textarea
-    const briefField = el('div', 'form-field is-full');
-    briefField.append(el('label', 'form-label', 'Project Brief'));
     const briefArea = el('textarea', 'studio-textarea');
     briefArea.rows = 5;
     briefArea.placeholder = 'Describe the software project to build…';
@@ -346,7 +418,7 @@ export class StudioModals {
         checkInput.value = chosen.default_check ?? '';
       }
     });
-    briefField.append(briefArea);
+    const briefField = this.makeLabeledField('launch-brief', 'Project Brief', briefArea, true);
 
     form.append(tplField, backendField, nameField, checkField, workersField, roundsField, briefField);
     this.bodyEl.append(form);
@@ -360,17 +432,22 @@ export class StudioModals {
       cb.checked = checked;
       lbl.append(cb, document.createTextNode(label));
       toggles.append(lbl);
-      return cb;
+      return { cb, lbl };
     };
-    const cbPersonas = makeToggle('Personas', true);
-    const cbChat = makeToggle('Office Chat', true);
-    const cbPeer = makeToggle('Peer Review', true);
-    const cbDebate = makeToggle('Peer Debate', true);
-    const cbExec = makeToggle('Worker Exec', true);
-    const cbConflicts = makeToggle('Resolve Conflicts', true);
-    const cbManageServers = makeToggle('Manage Servers', canManage && !wOk && !pOk);
-    const cbMemory = makeToggle('Memory Journal', true);
-    const cbReflection = makeToggle('Memory Reflection', true);
+    const wOkInit = Boolean(this.serversCache?.worker.healthy);
+    const pOkInit = Boolean(this.serversCache?.planner.healthy);
+    const canManageInit = Boolean(this.serversCache?.local_binaries.can_manage_servers);
+
+    const tgPersonas = makeToggle('Personas', true);
+    const tgChat = makeToggle('Office Chat', true);
+    const tgPeer = makeToggle('Peer Review', true);
+    const tgDebate = makeToggle('Peer Debate', true);
+    const tgExec = makeToggle('Worker Exec', true);
+    const tgConflicts = makeToggle('Resolve Conflicts', true);
+    const tgManageServers = makeToggle('Manage Servers', canManageInit && !wOkInit && !pOkInit);
+    const tgMemory = makeToggle('Memory Journal', true);
+    const tgReflection = makeToggle('Memory Reflection', true);
+    const tgRework = makeToggle('Simulate Rework', false);
     this.bodyEl.append(toggles);
 
     // Advanced endpoints
@@ -380,23 +457,76 @@ export class StudioModals {
     const advGrid = el('div', 'form-grid');
     advGrid.style.padding = '8px';
 
-    const makeAdvInput = (label: string, defaultVal: string) => {
-      const f = el('div', 'form-field');
-      f.append(el('label', 'form-label', label));
+    const makeAdvInput = (id: string, label: string, defaultVal: string) => {
       const inp = el('input', 'studio-input');
       inp.value = defaultVal;
-      f.append(inp);
-      advGrid.append(f);
-      return inp;
+      const field = this.makeLabeledField(id, label, inp);
+      advGrid.append(field);
+      return { inp, field };
     };
-    const piUrlIn = makeAdvInput('Worker URL (--pi-url)', 'http://127.0.0.1:8080');
-    const piModelIn = makeAdvInput('Worker Model', 'Nanbeige4.2-3B');
-    const plUrlIn = makeAdvInput('Planner URL (--planner-url)', 'http://127.0.0.1:8082');
-    const plModelIn = makeAdvInput('Planner Model', 'inkling-2-mini');
-    const maxTurnsIn = makeAdvInput('Max Worker Turns', '128');
-    const memPathIn = makeAdvInput('Memory Journal', 'memory.jsonl');
+    const piUrlFld = makeAdvInput('launch-pi-url', 'Worker URL (--pi-url)', 'http://127.0.0.1:8080');
+    const piModelFld = makeAdvInput('launch-pi-model', 'Worker Model', 'Nanbeige4.2-3B');
+    const plUrlFld = makeAdvInput('launch-pl-url', 'Planner URL (--planner-url)', 'http://127.0.0.1:8082');
+    const plModelFld = makeAdvInput('launch-pl-model', 'Planner Model', 'inkling-2-mini');
+    const maxTurnsFld = makeAdvInput('launch-max-turns', 'Max Worker Turns', '128');
+    const memPathFld = makeAdvInput('launch-mem-path', 'Memory Journal', 'memory.jsonl');
     advDet.append(advSum, advGrid);
+    advDet.addEventListener('toggle', () => {
+      if (advDet.open) {
+        advDet.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    });
     this.bodyEl.append(advDet);
+
+    const syncBackendVisibility = () => {
+      const b = backendSelect.value as 'live' | 'pi' | 'scripted';
+      this.launchBackend = b;
+      const isLive = b === 'live';
+      const isScripted = b === 'scripted';
+
+      tplField.classList.toggle('is-hidden-el', !isLive);
+      checkField.classList.toggle('is-hidden-el', !isLive);
+      briefField.classList.toggle('is-hidden-el', !isLive);
+
+      for (const t of [tgPersonas, tgChat, tgPeer, tgDebate, tgConflicts, tgManageServers, tgMemory, tgReflection]) {
+        t.lbl.classList.toggle('is-hidden-el', !isLive);
+      }
+      tgExec.lbl.classList.toggle('is-hidden-el', isScripted);
+      tgRework.lbl.classList.toggle('is-hidden-el', !isScripted);
+
+      plUrlFld.field.classList.toggle('is-hidden-el', !isLive);
+      plModelFld.field.classList.toggle('is-hidden-el', !isLive);
+      memPathFld.field.classList.toggle('is-hidden-el', !isLive);
+      advDet.classList.toggle('is-hidden-el', isScripted);
+
+      modeNoticeEl.textContent = '';
+      if (isScripted) {
+        modeNoticeEl.classList.remove('is-hidden-el');
+        modeNoticeEl.append(
+          el('div', 'studio-card-title', 'Scripted Backend Info'),
+          el(
+            'p',
+            'studio-body-text',
+            'Runs the built-in deterministic Checkout Demo (ignoring custom briefs and requiring no LLM server).'
+          )
+        );
+      } else if (b === 'pi') {
+        modeNoticeEl.classList.remove('is-hidden-el');
+        modeNoticeEl.append(
+          el('div', 'studio-card-title', 'Pi Worker Backend Info'),
+          el(
+            'p',
+            'studio-body-text',
+            'Runs the built-in Checkout seed with the Pi worker model directly against your configured Worker URL.'
+          )
+        );
+      } else {
+        modeNoticeEl.classList.add('is-hidden-el');
+      }
+    };
+
+    backendSelect.addEventListener('change', syncBackendVisibility);
+    syncBackendVisibility();
 
     const cancelBtn = el('button', 'tactile-btn', 'Cancel');
     cancelBtn.type = 'button';
@@ -412,30 +542,32 @@ export class StudioModals {
       startBtn.disabled = true;
       startBtn.textContent = 'Starting…';
 
+      const backend = backendSelect.value as 'live' | 'pi' | 'scripted';
       const chosenTpl = this.projectsCache.find((p) => p.id === tplSelect.value);
-      const maxTurnsParsed = Number.parseInt(maxTurnsIn.value.trim(), 10);
+      const maxTurnsParsed = Number.parseInt(maxTurnsFld.inp.value.trim(), 10);
       const payload: LaunchRunPayload = {
-        backend: backendSelect.value as 'live' | 'pi' | 'scripted',
+        backend,
         run_name: nameInput.value.trim() || undefined,
-        brief: briefArea.value.trim() || undefined,
-        seed: chosenTpl?.has_seed ? 'examples/checkout/seed' : undefined,
-        check_command: checkInput.value.trim() || undefined,
+        brief: backend === 'live' ? briefArea.value.trim() || undefined : undefined,
+        seed: backend === 'live' && chosenTpl?.has_seed ? 'examples/checkout/seed' : undefined,
+        check_command: backend === 'live' ? checkInput.value.trim() || undefined : undefined,
         workers: Math.max(1, Math.min(4, Number.parseInt(workersInput.value, 10) || 1)),
         rounds: Math.max(1, Math.min(10, Number.parseInt(roundsInput.value, 10) || 3)),
-        personas: cbPersonas.checked,
-        office_chat: cbChat.checked,
-        peer_review: cbPeer.checked,
-        peer_debate: cbDebate.checked,
-        allow_exec: cbExec.checked,
-        resolve_conflicts: cbConflicts.checked,
-        manage_servers: cbManageServers.checked,
-        use_memory: cbMemory.checked,
-        memory_journal: memPathIn.value.trim() || undefined,
-        memory_reflection: cbReflection.checked,
-        pi_url: piUrlIn.value.trim() || undefined,
-        pi_model: piModelIn.value.trim() || undefined,
-        planner_url: plUrlIn.value.trim() || undefined,
-        planner_model: plModelIn.value.trim() || undefined,
+        rework: backend === 'scripted' ? tgRework.cb.checked : undefined,
+        personas: tgPersonas.cb.checked,
+        office_chat: tgChat.cb.checked,
+        peer_review: tgPeer.cb.checked,
+        peer_debate: tgDebate.cb.checked,
+        allow_exec: tgExec.cb.checked,
+        resolve_conflicts: tgConflicts.cb.checked,
+        manage_servers: tgManageServers.cb.checked,
+        use_memory: tgMemory.cb.checked,
+        memory_journal: memPathFld.inp.value.trim() || undefined,
+        memory_reflection: tgReflection.cb.checked,
+        pi_url: piUrlFld.inp.value.trim() || undefined,
+        pi_model: piModelFld.inp.value.trim() || undefined,
+        planner_url: plUrlFld.inp.value.trim() || undefined,
+        planner_model: plModelFld.inp.value.trim() || undefined,
         pi_max_turns: Number.isFinite(maxTurnsParsed) && maxTurnsParsed > 0 ? maxTurnsParsed : null,
       };
 
@@ -496,26 +628,20 @@ export class StudioModals {
 
       const grid = el('div', 'form-grid');
 
-      const fId = el('div', 'form-field');
-      fId.append(el('label', 'form-label', 'ID'));
       const inId = el('input', 'studio-input');
       inId.value = profile.id;
       inId.addEventListener('input', () => {
         profile.id = inId.value.trim();
       });
-      fId.append(inId);
+      const fId = this.makeLabeledField(`roster-${idx}-id`, 'ID', inId);
 
-      const fName = el('div', 'form-field');
-      fName.append(el('label', 'form-label', 'Name'));
       const inName = el('input', 'studio-input');
       inName.value = profile.name;
       inName.addEventListener('input', () => {
         profile.name = inName.value;
       });
-      fName.append(inName);
+      const fName = this.makeLabeledField(`roster-${idx}-name`, 'Name', inName);
 
-      const fRole = el('div', 'form-field');
-      fRole.append(el('label', 'form-label', 'Role'));
       const selRole = el('select', 'studio-select');
       for (const r of ['worker', 'team_lead', 'final_reviewer'] as const) {
         const opt = el('option', undefined, r);
@@ -526,19 +652,15 @@ export class StudioModals {
       selRole.addEventListener('change', () => {
         profile.role = selRole.value as AgentRole;
       });
-      fRole.append(selRole);
+      const fRole = this.makeLabeledField(`roster-${idx}-role`, 'Role', selRole);
 
-      const fModel = el('div', 'form-field');
-      fModel.append(el('label', 'form-label', 'Model'));
       const inModel = el('input', 'studio-input');
       inModel.value = profile.model;
       inModel.addEventListener('input', () => {
         profile.model = inModel.value;
       });
-      fModel.append(inModel);
+      const fModel = this.makeLabeledField(`roster-${idx}-model`, 'Model', inModel);
 
-      const fSpec = el('div', 'form-field is-full');
-      fSpec.append(el('label', 'form-label', 'Specialties (comma-separated)'));
       const inSpec = el('input', 'studio-input');
       inSpec.value = profile.specialties.join(', ');
       inSpec.addEventListener('input', () => {
@@ -547,10 +669,8 @@ export class StudioModals {
           .map((s) => s.trim())
           .filter(Boolean);
       });
-      fSpec.append(inSpec);
+      const fSpec = this.makeLabeledField(`roster-${idx}-spec`, 'Specialties (comma-separated)', inSpec, true);
 
-      const fPrompt = el('div', 'form-field is-full');
-      fPrompt.append(el('label', 'form-label', 'Persona Prompt (one line per sentence/bullet)'));
       const inPrompt = el('textarea', 'studio-textarea');
       inPrompt.rows = 3;
       inPrompt.value = profile.persona_prompt.join('\n');
@@ -560,7 +680,7 @@ export class StudioModals {
           .map((s) => s.trim())
           .filter(Boolean);
       });
-      fPrompt.append(inPrompt);
+      const fPrompt = this.makeLabeledField(`roster-${idx}-prompt`, 'Persona Prompt (one line per sentence/bullet)', inPrompt, true);
 
       grid.append(fId, fName, fRole, fModel, fSpec, fPrompt);
       card.append(grid);

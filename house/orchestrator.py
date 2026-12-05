@@ -131,7 +131,8 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
             if on_batch is not None:
                 on_batch(list(batch), [tid for tid in order if tid in pending and tid not in batch])
             failures = []
-            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+            pool = ThreadPoolExecutor(max_workers=len(batch))
+            try:
                 futures = {task_id: pool.submit(backend.work, by_id[task_id],
                                                 paths[task_id], feedback[task_id])
                            for task_id in batch}
@@ -141,6 +142,14 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
                     except WorkerFailure as error:
                         failures.append(Finding(task_id, str(error)))
                         emit(f'Worker failed for {task_id}: {error}')
+            except BaseException:
+                abort = getattr(backend, 'abort', None)
+                if abort is not None:
+                    abort()
+                pool.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                pool.shutdown(wait=True)
             if failures:
                 decisions = []
                 if (escalate is not None and round_number < max_rounds

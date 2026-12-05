@@ -13,6 +13,8 @@ import type {
   RunPlaybackState,
   StreamConnectionState,
   TimelineMarker,
+  TokenUsage,
+  UsageSummary,
   WorkerStep,
 } from '../types/backend';
 import type { ColleagueProfile, CrtState, DuckBubble, KanbanState, GpuRackState } from '../types/studio';
@@ -203,8 +205,33 @@ export class RunDirector {
   }
 
   setPaused(paused: boolean): void {
+    if (
+      !paused &&
+      this.mode === 'replay' &&
+      this.events.length > 0 &&
+      (this.eventIndex >= this.events.length || this.playheadSec >= this.durationSec - 0.01)
+    ) {
+      this.playheadSec = Math.max(0, (this.events[0]?.seconds ?? 0) - 0.05);
+      this.eventIndex = 0;
+      this.applyStateAtIndex(0, true);
+    }
     this.paused = paused;
     this.notify();
+  }
+
+  reactivate(): boolean {
+    if (!this.detail || this.detail.is_live) return false;
+    this.active = true;
+    this.sim.setBackendMode(true);
+    this.sim.syncRosterProfiles(this.activeRoster);
+    this.applyStateAtIndex(this.eventIndex, true);
+    this.notify();
+    return true;
+  }
+
+  async refreshCurrentRun(): Promise<void> {
+    if (!this.detail) return;
+    await this.refreshCompletedLiveDetails(this.detail.summary.id, this.loadGeneration);
   }
 
   setBrainSyncToTimeline(sync: boolean): void {
@@ -232,6 +259,7 @@ export class RunDirector {
       speed: this.getSpeed(),
       status: this.detail.summary.status,
       success: this.detail.summary.success,
+      error: this.detail.summary.error ?? null,
       isLiveManaged: this.detail.summary.is_live_managed,
       brainSyncToTimeline: this.brainSyncToTimeline,
     };
@@ -271,10 +299,14 @@ export class RunDirector {
     this.stream.close();
     this.streamState = 'disconnected';
     this.active = true;
+    this.paused = false;
+    this.detail = null;
+    this.currentView = null;
     this.lastKnownLiveRunId = runId;
     this.sim.setBackendMode(true);
     this.sim.clearAllActivityLogs();
     this.lastReplayLogKey.clear();
+    this.notify();
 
     const [detail, llmRes] = await Promise.all([
       this.api.getRunDetail(runId),
@@ -508,11 +540,12 @@ export class RunDirector {
           }
           this.mode = 'replay';
           this.behindLive = false;
+          this.paused = true;
           this.eventIndex = this.events.length;
           this.playheadSec = this.durationSec;
           this.applyStateAtIndex(this.eventIndex, false);
           // Fetch finalized report, candidate files, annotated timestamps, and updated memory
-          this.refreshCompletedLiveDetails(runId, gen);
+          void this.refreshCompletedLiveDetails(runId, gen);
           this.notify();
         },
       }
@@ -702,6 +735,21 @@ export class RunDirector {
     const activeTaskByAgent: Record<string, string | null> = {};
     const statusTextByAgent: Record<string, string> = {};
     const failedAgents = new Set<string>();
+    const logsByAgent = new Map<string, Array<{ seconds: number; text: string }>>();
+    const recordDraftLog = (aid: string, sec: number, text: string) => {
+      const d = drafts.get(aid);
+      if (!d) return;
+      d.lastLog = text;
+      d.lastLogSec = sec;
+      let list = logsByAgent.get(aid);
+      if (!list) {
+        list = [];
+        logsByAgent.set(aid, list);
+      }
+      if (list[list.length - 1]?.text !== text) {
+        list.push({ seconds: sec, text });
+      }
+    };
 
     const applyStatusesMap = (statuses: Record<string, string>) => {
       for (const [aid, rawState] of Object.entries(statuses)) {
@@ -808,9 +856,7 @@ export class RunDirector {
             tone: 'info',
           });
           if (ev.agent_id && drafts.has(ev.agent_id)) {
-            const d = drafts.get(ev.agent_id)!;
-            d.lastLog = `Planned ${tasksMap.size} tasks`;
-            d.lastLogSec = ev.seconds;
+            recordDraftLog(ev.agent_id, ev.seconds, `Planned ${tasksMap.size} tasks`);
           }
           break;
         }
@@ -842,8 +888,7 @@ export class RunDirector {
               d.statusLine = statusTextByAgent[aid];
               d.bubble = { kind: 'code', text: tid || 'Code' };
               d.targetSpot = 'desk';
-              d.lastLog = `Started ${tid}`;
-              d.lastLogSec = ev.seconds;
+              recordDraftLog(aid, ev.seconds, `Started ${tid}`);
             }
           }
           feed.push({
@@ -870,13 +915,11 @@ export class RunDirector {
             t.commit = commit;
           }
           if (aid) {
-            failedAgents.add(aid);
+            failedAgents.delete(aid);
             activeTaskByAgent[aid] = null;
             statusTextByAgent[aid] = `Committed ${tid}`;
-            const d = drafts.get(aid);
-            if (d) {
-              d.lastLog = `Committed ${tid}${commit ? ` (${commit.slice(0, 7)})` : ''}`;
-              d.lastLogSec = ev.seconds;
+            if (drafts.has(aid)) {
+              recordDraftLog(aid, ev.seconds, `Committed ${tid}${commit ? ` (${commit.slice(0, 7)})` : ''}`);
             }
           }
           feed.push({
@@ -916,8 +959,7 @@ export class RunDirector {
               d.goalLabel = `Failed ${tid}`;
               d.statusLine = statusTextByAgent[aid];
               d.bubble = { kind: 'fail', text: 'Fail!' };
-              d.lastLog = `Failed ${tid}: ${shortSnippet(errText, 60)}`;
-              d.lastLogSec = ev.seconds;
+              recordDraftLog(aid, ev.seconds, `Failed ${tid}: ${shortSnippet(errText, 60)}`);
             }
           }
           feed.push({
@@ -974,8 +1016,7 @@ export class RunDirector {
             d.goalLabel = `${kind} → ${toName}`;
             d.statusLine = `${authorName} → ${toName}: ${shortSnippet(text, 76)}`;
             d.bubble = { kind: 'talk', text: kind === 'question' ? 'Ask' : kind === 'help' ? 'Help' : 'Chat' };
-            d.lastLog = `To ${toName}: ${shortSnippet(text, 64)}`;
-            d.lastLogSec = ev.seconds;
+            recordDraftLog(author, ev.seconds, `To ${toName}: ${shortSnippet(text, 64)}`);
             statusTextByAgent[author] = d.statusLine;
           }
           feed.push({
@@ -1015,8 +1056,7 @@ export class RunDirector {
             d.goalLabel = `Debating ${tid}`;
             d.statusLine = shortSnippet(text, 80);
             d.bubble = { kind: 'angry', text: 'Debate' };
-            d.lastLog = `Debate (${tid}): ${shortSnippet(text, 60)}`;
-            d.lastLogSec = ev.seconds;
+            recordDraftLog(author, ev.seconds, `Debate (${tid}): ${shortSnippet(text, 60)}`);
           }
           const aName = this.shortNameById.get(author) ?? author;
           const tName = this.shortNameById.get(to) ?? to;
@@ -1059,10 +1099,8 @@ export class RunDirector {
           if (reviewer) {
             const deskId = this.deskById.get(reviewer);
             if (deskId) crtByDeskId[deskId] = approved ? 'tests_pass' : 'tests_fail';
-            const d = drafts.get(reviewer);
-            if (d) {
-              d.lastLog = `${approved ? 'Approved' : 'Flagged'} ${tid}`;
-              d.lastLogSec = ev.seconds;
+            if (drafts.has(reviewer)) {
+              recordDraftLog(reviewer, ev.seconds, `${approved ? 'Approved' : 'Flagged'} ${tid}`);
             }
           }
           const rName = reviewer ? (this.shortNameById.get(reviewer) ?? reviewer) : 'Peer';
@@ -1187,8 +1225,7 @@ export class RunDirector {
               d.statusLine = 'Run accepted — celebrating release!';
               d.bubble = { kind: 'pass', text: 'Shipped!' };
               d.targetSpot = 'celebrate';
-              d.lastLog = 'Project accepted!';
-              d.lastLogSec = ev.seconds;
+              recordDraftLog(aid, ev.seconds, 'Project accepted!');
               statusTextByAgent[aid] = d.statusLine;
             }
           } else {
@@ -1202,8 +1239,7 @@ export class RunDirector {
               d.statusLine = `Run ended (${status})`;
               d.bubble = showFail ? { kind: 'fail', text: 'Fail' } : { kind: 'none' };
               d.targetSpot = showFail ? 'desk' : 'lounge';
-              d.lastLog = `Run finished (${status})`;
-              d.lastLogSec = ev.seconds;
+              recordDraftLog(aid, ev.seconds, `Run finished (${status})`);
               statusTextByAgent[aid] = d.statusLine;
             }
           }
@@ -1259,6 +1295,66 @@ export class RunDirector {
       };
     }
 
+    // Surface crashed/stopped/interrupted outcomes clearly when reaching the end
+    const summaryStatus = this.detail.summary.status;
+    if (
+      maxIdx >= this.events.length &&
+      (summaryStatus === 'crashed' || summaryStatus === 'stopped' || summaryStatus === 'interrupted')
+    ) {
+      kanban = 'rework_alert';
+      if (summaryStatus === 'crashed') {
+        gpuRack = 'error';
+      }
+      for (const [aid, d] of drafts) {
+        const isFailed = summaryStatus === 'crashed' && failedAgents.has(aid);
+        activeTaskByAgent[aid] = null;
+        d.status = isFailed ? 'failed' : 'idle';
+        d.goalLabel =
+          summaryStatus === 'crashed' ? 'Crashed' :
+          summaryStatus === 'stopped' ? 'Stopped' : 'Interrupted';
+        d.statusLine =
+          summaryStatus === 'stopped'
+            ? 'Run stopped by user'
+            : (this.detail.summary.error || `Run ${summaryStatus}`);
+        d.bubble = isFailed ? { kind: 'fail', text: 'Fail' } : { kind: 'none' };
+        d.partnerId = null;
+        d.targetSpot = isFailed ? 'desk' : 'lounge';
+        statusTextByAgent[aid] = d.statusLine;
+        const deskId = this.deskById.get(aid);
+        if (deskId) {
+          crtByDeskId[deskId] = isFailed ? 'tests_fail' : 'off';
+        }
+      }
+      const errSec = Math.max(this.durationSec, this.events[this.events.length - 1]?.seconds ?? 0);
+      if (summaryStatus === 'crashed') {
+        feed.push({
+          id: 'run-crash',
+          seconds: errSec,
+          kind: 'console',
+          agentId: null,
+          title: 'Run crashed',
+          text:
+            this.detail.summary.error ||
+            'Backend process exited unexpectedly. Open Console tab for the full traceback.',
+          tone: 'fail',
+        });
+      } else {
+        feed.push({
+          id: `run-${summaryStatus}`,
+          seconds: errSec,
+          kind: 'console',
+          agentId: null,
+          title: summaryStatus === 'stopped' ? 'Run stopped by user' : 'Run interrupted',
+          text:
+            this.detail.summary.error ||
+            (summaryStatus === 'stopped'
+              ? 'Live run was terminated from the UI.'
+              : 'Run exited before finishing.'),
+          tone: 'warn',
+        });
+      }
+    }
+
     this.currentPhase = phase;
     this.currentRound = round;
 
@@ -1270,9 +1366,21 @@ export class RunDirector {
         crtByDeskId,
       });
 
+      if (snapImmediate) {
+        this.sim.clearAllActivityLogs();
+        this.lastReplayLogKey.clear();
+        for (const aid of drafts.keys()) {
+          const entries = (logsByAgent.get(aid) ?? []).slice(-5);
+          this.sim.setBackendActivityLog(aid, entries);
+          for (const item of entries) {
+            this.lastReplayLogKey.add(`${aid}|${item.seconds}|${item.text}`);
+          }
+        }
+      }
+
       for (const [aid, d] of drafts) {
         let logEntry: string | undefined;
-        if (d.lastLog) {
+        if (!snapImmediate && d.lastLog) {
           const logKey = `${aid}|${d.lastLogSec ?? ''}|${d.lastLog}`;
           if (!this.lastReplayLogKey.has(logKey)) {
             this.lastReplayLogKey.add(logKey);
@@ -1318,16 +1426,22 @@ export class RunDirector {
     }
 
     const brainEntries = this.buildBrainEntries(cutoffSec);
+    const { usage: effectiveUsage, agentTokenTotals } = this.computeEffectiveUsage(
+      brainEntries,
+      maxIdx
+    );
 
     this.currentView = {
       summary: this.detail.summary,
+      report: this.detail.report,
       brief: this.detail.summary.brief,
       acceptanceCriteria,
       tasks: Array.from(tasksMap.values()),
       feed,
       checkResult,
       finalReviews,
-      usage: this.detail.summary.usage,
+      usage: effectiveUsage,
+      agentTokenTotals,
       markers,
       brainEntries,
       agentCurrentTask: activeTaskByAgent,
@@ -1335,6 +1449,76 @@ export class RunDirector {
       candidateFiles: this.detail.candidate_files ?? [],
       consoleLines: this.consoleLines,
     };
+  }
+
+  private computeEffectiveUsage(
+    brainEntries: BrainEntry[],
+    maxIdx: number
+  ): { usage: UsageSummary | null; agentTokenTotals: Record<string, number> } {
+    const emptyUsage = (): UsageSummary => ({
+      total: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      by_phase: {},
+      by_agent: {},
+    });
+    const addTo = (dst: TokenUsage, src: TokenUsage) => {
+      dst.prompt_tokens += src.prompt_tokens || 0;
+      dst.completion_tokens += src.completion_tokens || 0;
+      dst.total_tokens += src.total_tokens || 0;
+    };
+
+    const sumEntries = (entries: BrainEntry[]): UsageSummary => {
+      const out = emptyUsage();
+      for (const e of entries) {
+        if (!e.usage) continue;
+        addTo(out.total, e.usage);
+        const phase = e.kind === 'worker_turn' ? 'work' : e.phase || 'llm';
+        if (!out.by_phase[phase]) out.by_phase[phase] = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+        addTo(out.by_phase[phase], e.usage);
+        if (e.agentId) {
+          if (!out.by_agent[e.agentId]) out.by_agent[e.agentId] = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+          addTo(out.by_agent[e.agentId], e.usage);
+        }
+      }
+      return out;
+    };
+
+    const isMidReplay =
+      this.brainSyncToTimeline &&
+      this.mode === 'replay' &&
+      this.events.length > 0 &&
+      maxIdx < this.events.length;
+
+    let resolved: UsageSummary | null = null;
+    if (isMidReplay) {
+      if (maxIdx === 0) {
+        resolved = emptyUsage();
+      } else {
+        resolved = sumEntries(brainEntries);
+      }
+    } else {
+      const summaryUsage = this.detail?.summary.usage ?? null;
+      if (summaryUsage) {
+        resolved = summaryUsage;
+      } else if (brainEntries.length > 0) {
+        resolved = sumEntries(brainEntries);
+      }
+    }
+
+    const agentTokenTotals: Record<string, number> = {};
+    if (resolved?.by_agent) {
+      for (const [aid, u] of Object.entries(resolved.by_agent)) {
+        agentTokenTotals[aid] = u?.total_tokens ?? 0;
+      }
+    }
+    if (!isMidReplay) {
+      for (const e of brainEntries) {
+        if (e.agentId && e.usage && agentTokenTotals[e.agentId] === undefined) {
+          const existing = sumEntries(brainEntries.filter((x) => x.agentId === e.agentId));
+          agentTokenTotals[e.agentId] = existing.total.total_tokens;
+        }
+      }
+    }
+    return { usage: resolved, agentTokenTotals };
   }
 
   private buildBrainEntries(cutoffSec: number): BrainEntry[] {

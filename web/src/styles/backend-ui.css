@@ -283,12 +283,12 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .filter-chip {
   appearance: none;
-  padding: 3px 8px;
+  padding: 2.5px 7px;
   border-radius: 999px;
   border: 1.5px solid var(--ink);
   background: var(--paper-warm);
@@ -947,6 +947,110 @@
   color: var(--ink);
   font-size: 11.5px;
   font-weight: 700;
+}
+
+.warn-banner {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 2px solid var(--ink);
+  background: var(--gold-soft);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.run-outcome-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  word-break: break-word;
+}
+
+.console-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.console-line.is-error {
+  color: #9e1b24;
+  background: rgba(232, 65, 72, 0.14);
+  font-weight: 800;
+  padding: 1px 3px;
+  border-radius: 3px;
+}
+
+.inline-code {
+  padding: 0.5px 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(21, 18, 32, 0.25);
+  background: var(--paper);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.structured-comment {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--paper);
+  border: 1.5px solid rgba(21, 18, 32, 0.25);
+  margin: 4px 0;
+}
+
+.structured-comment-title {
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.peer-turn-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 5px;
+  margin-top: 5px;
+  border-top: 1px dashed rgba(21, 18, 32, 0.2);
+}
+
+.paused-banner.is-clickable {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.paused-banner.is-clickable:hover {
+  filter: brightness(1.03);
+}
+
+.paused-banner.is-error {
+  background: var(--crimson);
+  color: #fffdf7;
+  text-transform: none;
+  letter-spacing: 0.01em;
+}
+
+.paused-banner.is-error .paused-dot {
+  background: #fffdf7;
+}
+
+.paused-banner.is-warn {
+  background: var(--gold-soft);
+  text-transform: none;
+  letter-spacing: 0.01em;
+}
+
+@media (min-width: 1024px) and (max-width: 1620px) {
+  .hud-layer.has-run-panel-wide .paused-banner {
+    left: calc(min(620px, calc(100vw - 340px)) + 24px);
+    transform: translate(0, -8px);
+    max-width: calc(100vw - min(620px, calc(100vw - 340px)) - 340px);
+  }
+
+  .hud-layer.has-run-panel-wide .paused-banner.is-visible {
+    transform: translate(0, 0);
+  }
 }
 
 /* ── Responsive Adjustments ────────────────────────────────────────────── */

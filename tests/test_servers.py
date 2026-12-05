@@ -1,7 +1,9 @@
 import json
 import os
 from pathlib import Path
+import signal
 import socket
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from textwrap import dedent
@@ -9,7 +11,15 @@ import time
 import unittest
 import urllib.request
 
-from house.servers import ServerError, ServerManager, ServerSpec, inkling_spec, nanbeige_spec
+from house.servers import (
+    ServerError,
+    ServerManager,
+    ServerSpec,
+    inkling_spec,
+    is_loopback_port_available,
+    nanbeige_spec,
+    pick_available_loopback_port,
+)
 
 
 FAKE_SERVER = dedent('''\
@@ -336,6 +346,208 @@ class ServerManagerTests(unittest.TestCase):
 
         v1_spec = ServerSpec('s', ('echo',), 'http://127.0.0.1:9000/v1', 'm')
         self.assertEqual(v1_spec.health_url(), 'http://127.0.0.1:9000/health')
+
+    def test_loopback_port_availability_and_fallback(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+            occupied.bind(('127.0.0.1', 0))
+            occupied.listen(1)
+            busy_port = int(occupied.getsockname()[1])
+            self.assertFalse(is_loopback_port_available(busy_port))
+            fallback = pick_available_loopback_port(busy_port)
+            self.assertNotEqual(fallback, busy_port)
+            self.assertTrue(is_loopback_port_available(fallback))
+
+        # After closing, another free port should be chosen when excluded
+        free_port = _free_port()
+        self.assertTrue(is_loopback_port_available(free_port))
+        self.assertEqual(pick_available_loopback_port(free_port), free_port)
+        excluded_pick = pick_available_loopback_port(free_port, exclude={free_port})
+        self.assertNotEqual(excluded_pick, free_port)
+        self.assertTrue(is_loopback_port_available(excluded_pick))
+
+    def test_sigterm_unwinds_server_manager_without_orphaning_child(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            events_path = root / 'events.jsonl'
+            spec = self._make_spec(root, 'worker', events=events_path)
+            driver = root / 'sigterm_driver.py'
+            driver.write_text(
+                dedent('''\
+                    from contextlib import ExitStack
+                    from pathlib import Path
+                    import sys
+                    import time
+
+                    from house.__main__ import _install_sigterm_handler
+                    from house.servers import ServerManager, ServerSpec
+
+                    script, port, name, events = sys.argv[1], int(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+                    spec = ServerSpec(
+                        name=name,
+                        command=(sys.executable, script, 'serve', str(port), name, '0', str(events)),
+                        base_url=f'http://127.0.0.1:{port}',
+                        model=f'{name}-model',
+                        cwd=Path(script).parent,
+                        health_timeout=5.0,
+                        stop_timeout=2.0,
+                    )
+                    with ExitStack() as stack:
+                        _install_sigterm_handler(stack)
+                        mgr = stack.enter_context(ServerManager({'worker': spec}, Path(script).parent / 'logs', emit=lambda _: None, poll_interval=0.03))
+                        mgr.ensure('worker')
+                        while True:
+                            time.sleep(0.2)
+                '''),
+                encoding='utf-8',
+            )
+            port = _free_port()
+            repo_root = Path(__file__).resolve().parents[1]
+            env = {
+                **os.environ,
+                'PYTHONPATH': f'{repo_root}{os.pathsep}{os.environ["PYTHONPATH"]}' if os.environ.get('PYTHONPATH') else str(repo_root),
+            }
+            proc = subprocess.Popen(
+                [sys.executable, str(driver), str(root / 'fake_server.py'), str(port), 'worker', str(events_path)],
+                cwd=repo_root,
+                env=env,
+            )
+            try:
+                deadline = time.monotonic() + 5.0
+                started_events = []
+                while time.monotonic() < deadline:
+                    started_events = _read_events(events_path)
+                    if started_events or proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(len(started_events), 1)
+                child_pid = started_events[0]['pid']
+                self.assertTrue(_pid_alive(child_pid))
+
+                proc.send_signal(signal.SIGTERM)
+                rc = proc.wait(timeout=5.0)
+                self.assertEqual(rc, 128 + signal.SIGTERM)
+
+                stop_deadline = time.monotonic() + 2.0
+                while time.monotonic() < stop_deadline and _pid_alive(child_pid):
+                    time.sleep(0.05)
+                self.assertFalse(_pid_alive(child_pid))
+                events = _read_events(events_path)
+                self.assertEqual([(e['event'], e['pid']) for e in events], [('start', child_pid), ('stop', child_pid)])
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+
+    def test_sigterm_aborts_active_worker_thread_and_stops_managed_server(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            events_path = root / 'events.jsonl'
+            _ = self._make_spec(root, 'worker', events=events_path)
+            driver = root / 'sigterm_worker_driver.py'
+            worker_pid_file = root / 'worker.pid'
+            driver.write_text(
+                dedent('''\
+                    from concurrent.futures import ThreadPoolExecutor
+                    from contextlib import ExitStack
+                    from pathlib import Path
+                    import signal
+                    import subprocess
+                    import sys
+                    import threading
+                    import time
+
+                    from house.__main__ import _install_sigterm_handler
+                    from house.pi import PiConfig, PiRunner
+                    from house.servers import ServerManager, ServerSpec
+
+                    root = Path(sys.argv[1])
+                    port = int(sys.argv[2])
+                    events = Path(sys.argv[3])
+                    worker_pid_file = Path(sys.argv[4])
+
+                    spec = ServerSpec(
+                        name='worker',
+                        command=(sys.executable, str(root / 'fake_server.py'), 'serve', str(port), 'worker', '0', str(events)),
+                        base_url=f'http://127.0.0.1:{port}',
+                        model='worker-model',
+                        cwd=root,
+                        health_timeout=5.0,
+                        stop_timeout=2.0,
+                    )
+
+                    # Replace fake Pi worker command via monkeypatch of _run_worker using a session-isolated sleeping process
+                    runner = PiRunner(PiConfig(f'http://127.0.0.1:{port}', 'm', 4096, 512), root / 'out', resume=False)
+                    orig_Popen = subprocess.Popen
+
+                    def fake_popen(cmd, **kwargs):
+                        if cmd and cmd[0] == 'node':
+                            cmd = [sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, lambda s, f: exit(0)); time.sleep(60)']
+                        p = orig_Popen(cmd, **kwargs)
+                        if '-c' in cmd:
+                            worker_pid_file.write_text(str(p.pid), encoding='utf-8')
+                        return p
+
+                    class DummyTask:
+                        id = 'T1'
+                        description = 'desc'
+
+                    with ExitStack() as stack:
+                        _install_sigterm_handler(stack)
+                        mgr = stack.enter_context(ServerManager({'worker': spec}, root / 'logs', emit=lambda _: None, poll_interval=0.03))
+                        mgr.ensure('worker')
+                        subprocess.Popen = fake_popen
+                        pool = ThreadPoolExecutor(max_workers=1)
+                        try:
+                            fut = pool.submit(runner.run, DummyTask(), root, [])
+                            fut.result()
+                        except BaseException:
+                            runner.abort()
+                            pool.shutdown(wait=True, cancel_futures=True)
+                            raise
+                '''),
+                encoding='utf-8',
+            )
+            port = _free_port()
+            repo_root = Path(__file__).resolve().parents[1]
+            env = {
+                **os.environ,
+                'PYTHONPATH': f'{repo_root}{os.pathsep}{os.environ["PYTHONPATH"]}' if os.environ.get('PYTHONPATH') else str(repo_root),
+            }
+            proc = subprocess.Popen(
+                [sys.executable, str(driver), str(root), str(port), str(events_path), str(worker_pid_file)],
+                cwd=repo_root,
+                env=env,
+            )
+            try:
+                deadline = time.monotonic() + 5.0
+                started_events = []
+                while time.monotonic() < deadline:
+                    started_events = _read_events(events_path)
+                    if started_events and worker_pid_file.is_file():
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(len(started_events), 1)
+                self.assertTrue(worker_pid_file.is_file())
+                server_pid = started_events[0]['pid']
+                worker_pid = int(worker_pid_file.read_text(encoding='utf-8').strip())
+                self.assertTrue(_pid_alive(server_pid))
+                self.assertTrue(_pid_alive(worker_pid))
+
+                proc.send_signal(signal.SIGTERM)
+                rc = proc.wait(timeout=4.0)
+                self.assertEqual(rc, 128 + signal.SIGTERM)
+
+                stop_deadline = time.monotonic() + 2.0
+                while time.monotonic() < stop_deadline and (_pid_alive(server_pid) or _pid_alive(worker_pid)):
+                    time.sleep(0.05)
+                self.assertFalse(_pid_alive(worker_pid))
+                self.assertFalse(_pid_alive(server_pid))
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
 
 
 if __name__ == '__main__':

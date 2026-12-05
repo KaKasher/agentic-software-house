@@ -1981,6 +1981,13 @@ export class SandboxSimulation {
     }
   }
 
+  setBackendActivityLog(duckId: string, entries: Array<{ seconds: number; text: string }>): void {
+    const duck = this.duckById[duckId];
+    if (!duck) return;
+    const recent = entries.slice(-MAX_LOG_ENTRIES).reverse();
+    duck.activityLog = recent.map((item) => `[${formatClock(item.seconds)}] ${item.text}`);
+  }
+
   applyBackendDuckState(
     duckId: string,
     directive: BackendDuckDirective,

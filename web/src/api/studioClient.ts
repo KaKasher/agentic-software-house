@@ -157,7 +157,7 @@ export class StudioApiClient {
   async stopRun(runId: string): Promise<{ run_id: string; stopped: boolean }> {
     return requestJson<{ run_id: string; stopped: boolean }>(
       `/api/runs/${encodeURIComponent(runId)}/stop`,
-      { method: 'POST', body: '{}' }
+      { method: 'POST', body: '{}', timeoutMs: 25000 }
     );
   }
 }

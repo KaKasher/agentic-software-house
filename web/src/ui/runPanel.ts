@@ -10,6 +10,7 @@ import {
   createBrainEntryCard,
   formatTimeSec,
   formatTokens,
+  renderFormattedText,
   renderTeamMemoryOverview,
 } from './brainRenderer';
 
@@ -24,6 +25,7 @@ export interface RunPanelCallbacks {
   onToggleBrainSync: () => void;
   onLoadPrompt: (seq: number) => Promise<Array<{ role: string; content: string }> | null>;
   onSelectMemoryJournal: (journal: string, replayUntil: number | null) => void;
+  onWideChange?: (wide: boolean) => void;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -92,10 +94,7 @@ export class RunPanel {
     this.wideBtn.type = 'button';
     this.wideBtn.title = 'Toggle wide view';
     this.wideBtn.addEventListener('click', () => {
-      this.isWide = !this.isWide;
-      this.panelEl.classList.toggle('is-wide', this.isWide);
-      this.wideBtn.classList.toggle('is-following', this.isWide);
-      this.wideBtn.textContent = this.isWide ? 'Compact' : 'Wide';
+      this.setWide(!this.isWide);
     });
 
     const closeBtn = el('button', 'tactile-btn inspector-close', '×');
@@ -136,6 +135,19 @@ export class RunPanel {
     return this.isOpen;
   }
 
+  getIsWide(): boolean {
+    return this.isWide;
+  }
+
+  private setWide(wide: boolean): void {
+    if (this.isWide === wide) return;
+    this.isWide = wide;
+    this.panelEl.classList.toggle('is-wide', this.isWide);
+    this.wideBtn.classList.toggle('is-following', this.isWide);
+    this.wideBtn.textContent = this.isWide ? 'Compact' : 'Wide';
+    this.callbacks.onWideChange?.(this.isWide);
+  }
+
   setOpen(open: boolean): void {
     if (this.isOpen === open) return;
     this.isOpen = open;
@@ -148,16 +160,18 @@ export class RunPanel {
     }
   }
 
+  openConsole(): void {
+    this.feedFilter = 'console';
+    this.setTab('feed');
+  }
+
   setTab(tab: RunPanelTab, opts?: { agentFilter?: string; wide?: boolean }): void {
     this.activeTab = tab;
     if (opts?.agentFilter !== undefined) {
       this.brainAgentFilter = opts.agentFilter;
     }
     if (opts?.wide !== undefined) {
-      this.isWide = opts.wide;
-      this.panelEl.classList.toggle('is-wide', this.isWide);
-      this.wideBtn.classList.toggle('is-following', this.isWide);
-      this.wideBtn.textContent = this.isWide ? 'Compact' : 'Wide';
+      this.setWide(opts.wide);
     }
     for (const [id, btn] of this.tabBtns) {
       btn.classList.toggle('is-active', id === tab);
@@ -206,13 +220,13 @@ export class RunPanel {
     const v = this.lastView;
     const pb = this.lastPlayback;
     if (this.activeTab === 'feed') {
-      return `feed:${this.feedFilter}:${v.summary.id}:${v.feed.length}:${v.consoleLines.length}`;
+      return `feed:${this.feedFilter}:${v.summary.id}:${v.summary.status}:${v.summary.error ?? ''}:${v.feed.length}:${v.consoleLines.length}`;
     }
     if (this.activeTab === 'board') {
-      return `board:${v.summary.id}:${v.tasks.map((t) => `${t.id}:${t.status}:${t.peerReview?.thread.length ?? 0}`).join(',')}:${v.finalReviews.length}:${v.checkResult?.passed}:${v.usage?.total.total_tokens ?? 0}`;
+      return `board:${v.summary.id}:${v.summary.status}:${v.summary.error ?? ''}:${v.tasks.map((t) => `${t.id}:${t.status}:${t.peerReview?.thread.length ?? 0}`).join(',')}:${v.finalReviews.length}:${v.checkResult?.passed}:${v.usage?.total.total_tokens ?? 0}:${Boolean(v.report)}`;
     }
     if (this.activeTab === 'brains') {
-      return `brains:${v.summary.id}:${this.brainAgentFilter}:${this.brainKindFilter}:${this.brainSearch}:${this.brainLimit}:${pb?.brainSyncToTimeline}:${v.brainEntries.length}:${v.brainEntries[v.brainEntries.length - 1]?.id ?? ''}`;
+      return `brains:${v.summary.id}:${this.brainAgentFilter}:${this.brainKindFilter}:${this.brainSearch}:${this.brainLimit}:${pb?.brainSyncToTimeline}:${v.brainEntries.length}:${v.brainEntries[v.brainEntries.length - 1]?.id ?? ''}:${v.summary.has_llm_calls}`;
     }
     if (this.activeTab === 'files') {
       return `files:${v.summary.id}:${this.selectedFilePath ?? ''}:${v.candidateFiles.length}:${this.fileCache.size}`;
@@ -273,10 +287,36 @@ export class RunPanel {
         return;
       }
       const box = el('div', 'code-viewer-wrap');
-      box.append(el('div', 'code-viewer-head', 'console.log'));
-      box.append(el('pre', 'code-viewer-pre', v.consoleLines.join('\n')));
+      box.append(el('div', 'code-viewer-head', `console.log (${v.consoleLines.length} lines)`));
+      const pre = el('pre', 'code-viewer-pre');
+      const errRe = /(Traceback|Error:|Exception:|couldn't bind| E srv |out of memory|exiting due to|failed)/i;
+      for (const line of v.consoleLines) {
+        const lineEl = el('div', errRe.test(line) ? 'console-line is-error' : 'console-line', line || ' ');
+        pre.append(lineEl);
+      }
+      box.append(pre);
       this.scrollEl.append(box);
       return;
+    }
+
+    if (
+      v.summary.error ||
+      v.summary.status === 'crashed' ||
+      v.summary.status === 'stopped' ||
+      v.summary.status === 'interrupted'
+    ) {
+      const isCrash = v.summary.status === 'crashed' || (v.summary.status !== 'stopped' && v.summary.status !== 'interrupted');
+      const callout = el('div', isCrash ? 'error-banner run-outcome-banner' : 'warn-banner run-outcome-banner');
+      const msg = el(
+        'span',
+        undefined,
+        v.summary.error || (v.summary.status === 'stopped' ? 'Run stopped by user.' : 'Run ended unexpectedly.')
+      );
+      const viewConsoleBtn = el('button', 'tactile-btn', 'View Console');
+      viewConsoleBtn.type = 'button';
+      viewConsoleBtn.addEventListener('click', () => this.openConsole());
+      callout.append(msg, viewConsoleBtn);
+      this.scrollEl.append(callout);
     }
 
     const items = v.feed.filter((item) => {
@@ -324,12 +364,38 @@ export class RunPanel {
     card.append(head);
 
     if (item.text) {
-      card.append(el('p', 'studio-body-text', item.text));
+      if (item.kind === 'chat' || item.kind === 'debate') {
+        renderFormattedText(card, item.text);
+      } else {
+        card.append(el('p', 'studio-body-text', item.text));
+      }
     }
     return card;
   }
 
   private renderBoard(v: DerivedRunView): void {
+    if (
+      v.summary.error ||
+      v.summary.status === 'crashed' ||
+      v.summary.status === 'stopped' ||
+      v.summary.status === 'interrupted'
+    ) {
+      const isCrash = v.summary.status === 'crashed' || (v.summary.status !== 'stopped' && v.summary.status !== 'interrupted');
+      const callout = el('div', isCrash ? 'error-banner run-outcome-banner' : 'warn-banner run-outcome-banner');
+      callout.append(
+        el(
+          'span',
+          undefined,
+          v.summary.error || (v.summary.status === 'stopped' ? 'Run stopped by user.' : 'Run ended before completing.')
+        )
+      );
+      const consoleBtn = el('button', 'tactile-btn', 'View Console');
+      consoleBtn.type = 'button';
+      consoleBtn.addEventListener('click', () => this.openConsole());
+      callout.append(consoleBtn);
+      this.scrollEl.append(callout);
+    }
+
     // Summary & Usage
     const sumCard = el('div', 'studio-card');
     const sumHead = el('div', 'studio-card-head');
@@ -360,6 +426,33 @@ export class RunPanel {
       tStat.append(el('span', 'usage-stat-label', 'Total Tok'), el('span', 'usage-stat-val', formatTokens(v.usage.total.total_tokens)));
       ug.append(pStat, cStat, tStat);
       sumCard.append(ug);
+
+      const phaseEntries = Object.entries(v.usage.by_phase ?? {}).filter(([, u]) => u.total_tokens > 0);
+      const agentEntries = Object.entries(v.usage.by_agent ?? {}).filter(([, u]) => u.total_tokens > 0);
+      if (phaseEntries.length > 0 || agentEntries.length > 0) {
+        const uDet = el('details', 'brain-block');
+        const uSum = el('summary', 'brain-summary');
+        uSum.append(el('span', undefined, 'Token Breakdown'), el('span', 'mono-badge', `${agentEntries.length} agents`));
+        const uBody = el('div', 'brain-text-prose');
+        if (phaseEntries.length > 0) {
+          const pRow = el('div', 'filter-strip');
+          for (const [ph, u] of phaseEntries) {
+            pRow.append(el('span', 'mono-badge', `${ph}: ${formatTokens(u.total_tokens)}`));
+          }
+          uBody.append(pRow);
+        }
+        if (agentEntries.length > 0) {
+          const aRow = el('div', 'filter-strip');
+          aRow.style.marginTop = '5px';
+          for (const [aid, u] of agentEntries) {
+            const name = this.rosterById.get(aid)?.shortName ?? aid;
+            aRow.append(el('span', 'mono-badge is-info', `${name}: ${formatTokens(u.total_tokens)}`));
+          }
+          uBody.append(aRow);
+        }
+        uDet.append(uSum, uBody);
+        sumCard.append(uDet);
+      }
     }
 
     if (v.acceptanceCriteria.length > 0) {
@@ -425,12 +518,15 @@ export class RunPanel {
           el('span', `mono-badge ${pr.approved ? 'is-pass' : 'is-warn'}`, pr.approved ? 'approved' : 'flagged')
         );
         const body = el('div', 'brain-text-prose');
-        if (pr.comments.length > 0) {
-          body.append(el('p', 'studio-body-text', pr.comments.join('\n')));
+        for (const comment of pr.comments) {
+          renderFormattedText(body, comment);
         }
         for (const turn of pr.thread) {
           const tName = this.rosterById.get(turn.author)?.shortName ?? turn.author;
-          body.append(el('p', 'studio-body-text', `${tName}: ${turn.text}`));
+          const turnBox = el('div', 'peer-turn-row');
+          turnBox.append(el('span', 'mono-badge', tName));
+          renderFormattedText(turnBox, turn.text);
+          body.append(turnBox);
         }
         det.append(prSum, body);
         card.append(det);
@@ -471,6 +567,21 @@ export class RunPanel {
       }
       this.scrollEl.append(rCard);
     }
+
+    // Raw report.json
+    if (v.report) {
+      const repDet = el('details', 'brain-block');
+      const repSum = el('summary', 'brain-summary');
+      repSum.append(el('span', undefined, 'Raw report.json'), el('span', 'mono-badge', 'Inspect'));
+      const repPre = el('pre', 'brain-pre');
+      try {
+        repPre.textContent = JSON.stringify(v.report, null, 2);
+      } catch {
+        repPre.textContent = String(v.report);
+      }
+      repDet.append(repSum, repPre);
+      this.scrollEl.append(repDet);
+    }
   }
 
   private renderBrains(v: DerivedRunView): void {
@@ -488,11 +599,6 @@ export class RunPanel {
       agentSelect.append(opt);
     }
     agentSelect.value = this.brainAgentFilter;
-    agentSelect.addEventListener('change', () => {
-      this.brainAgentFilter = agentSelect.value;
-      this.lastRenderSig = '';
-      this.render();
-    });
 
     const syncBtn = el(
       'button',
@@ -508,11 +614,6 @@ export class RunPanel {
     searchInput.placeholder = 'Search thinking, tool, text…';
     searchInput.value = this.brainSearch;
     searchInput.style.flex = '1 1 130px';
-    searchInput.addEventListener('input', () => {
-      this.brainSearch = searchInput.value;
-      this.lastRenderSig = '';
-      this.render();
-    });
 
     row1.append(agentSelect, syncBtn, searchInput);
 
@@ -522,85 +623,110 @@ export class RunPanel {
       { id: 'thinking', label: 'Thinking' },
       { id: 'outputs', label: 'Outputs' },
       { id: 'tools', label: 'Tools' },
-      { id: 'llm', label: 'LLM Calls' },
+      { id: 'llm', label: 'LLM' },
       { id: 'errors', label: 'Errors' },
     ];
+    const kindBtns: Array<{ id: BrainKindFilter; btn: HTMLButtonElement }> = [];
     for (const k of kindOpts) {
       const btn = el('button', `filter-chip ${this.brainKindFilter === k.id ? 'is-active' : ''}`, k.label);
       btn.type = 'button';
-      btn.addEventListener('click', () => {
-        this.brainKindFilter = k.id;
-        this.lastRenderSig = '';
-        this.render();
-      });
+      kindBtns.push({ id: k.id, btn });
       row2.append(btn);
     }
     controls.append(row1, row2);
-    this.scrollEl.append(controls);
 
-    const q = this.brainSearch.trim().toLowerCase();
-    const filtered = v.brainEntries.filter((entry) => {
-      if (this.brainAgentFilter !== 'all' && entry.agentId !== this.brainAgentFilter) return false;
-      if (this.brainKindFilter === 'thinking') {
-        const th = entry.kind === 'worker_turn' ? entry.thinking : entry.reasoning;
-        if (!th.trim()) return false;
-      } else if (this.brainKindFilter === 'outputs') {
-        const out = entry.kind === 'worker_turn' ? entry.text : entry.content;
-        if (!out.trim()) return false;
-      } else if (this.brainKindFilter === 'tools') {
-        if (entry.kind !== 'worker_turn' || entry.toolCalls.length === 0) return false;
-      } else if (this.brainKindFilter === 'llm') {
-        if (entry.kind !== 'llm_call') return false;
-      } else if (this.brainKindFilter === 'errors') {
-        const hasToolErr = entry.kind === 'worker_turn' && entry.toolCalls.some((t) => t.isError);
-        if (!entry.error && !hasToolErr && !(entry.kind === 'worker_turn' && entry.loopNotice)) return false;
-      }
-      if (q) {
-        const hay =
-          entry.kind === 'worker_turn'
-            ? `${entry.agentId} ${entry.taskId ?? ''} ${entry.thinking} ${entry.text} ${entry.toolCalls.map((t) => `${t.name} ${JSON.stringify(t.args ?? '')} ${t.resultText ?? ''}`).join(' ')}`
-            : `${entry.agentId ?? ''} ${entry.phase} ${entry.model} ${entry.reasoning} ${entry.content}`;
-        if (!hay.toLowerCase().includes(q)) return false;
-      }
-      return true;
-    });
+    const listContainer = el('div', 'inspector-tab-pane');
+    this.scrollEl.append(controls, listContainer);
 
-    if (filtered.length === 0) {
-      this.scrollEl.append(
-        el(
-          'p',
-          'studio-body-text',
-          v.brainEntries.length === 0
-            ? 'No thinking or LLM trace logs recorded for this run yet.'
-            : 'No brain entries match the current filter.'
-        )
-      );
-      return;
-    }
-
-    const total = filtered.length;
-    const shown = filtered.slice(-this.brainLimit);
-    if (total > shown.length) {
-      const moreBtn = el('button', 'tactile-btn', `Show earlier (${total - shown.length} older)`);
-      moreBtn.type = 'button';
-      moreBtn.addEventListener('click', () => {
-        this.brainLimit += 60;
-        this.lastRenderSig = '';
-        this.render();
+    const renderList = () => {
+      listContainer.textContent = '';
+      const q = this.brainSearch.trim().toLowerCase();
+      const filtered = v.brainEntries.filter((entry) => {
+        if (this.brainAgentFilter !== 'all' && entry.agentId !== this.brainAgentFilter) return false;
+        if (this.brainKindFilter === 'thinking') {
+          const th = entry.kind === 'worker_turn' ? entry.thinking : entry.reasoning;
+          if (!th.trim()) return false;
+        } else if (this.brainKindFilter === 'outputs') {
+          const out = entry.kind === 'worker_turn' ? entry.text : entry.content;
+          if (!out.trim()) return false;
+        } else if (this.brainKindFilter === 'tools') {
+          if (entry.kind !== 'worker_turn' || entry.toolCalls.length === 0) return false;
+        } else if (this.brainKindFilter === 'llm') {
+          if (entry.kind !== 'llm_call') return false;
+        } else if (this.brainKindFilter === 'errors') {
+          const hasToolErr = entry.kind === 'worker_turn' && entry.toolCalls.some((t) => t.isError);
+          if (!entry.error && !hasToolErr && !(entry.kind === 'worker_turn' && entry.loopNotice)) return false;
+        }
+        if (q) {
+          const hay =
+            entry.kind === 'worker_turn'
+              ? `${entry.agentId} ${entry.taskId ?? ''} ${entry.thinking} ${entry.text} ${entry.toolCalls.map((t) => `${t.name} ${JSON.stringify(t.args ?? '')} ${t.resultText ?? ''}`).join(' ')}`
+              : `${entry.agentId ?? ''} ${entry.phase} ${entry.model} ${entry.reasoning} ${entry.content}`;
+          if (!hay.toLowerCase().includes(q)) return false;
+        }
+        return true;
       });
-      this.scrollEl.append(moreBtn);
+
+      if (filtered.length === 0) {
+        const emptyMsg =
+          v.brainEntries.length === 0 && !v.summary.has_llm_calls
+            ? 'No thinking or LLM trace logs saved for this run (runs without llm-calls.ndjson only log summary tokens).'
+            : !v.summary.has_llm_calls && this.brainKindFilter === 'llm'
+              ? 'No planner/reviewer LLM trace (llm-calls.ndjson) was recorded for this run.'
+              : v.brainEntries.length === 0
+                ? 'No thinking or LLM trace logs recorded for this run yet.'
+                : 'No brain entries match the current filter.';
+        listContainer.append(el('p', 'studio-body-text', emptyMsg));
+        return;
+      }
+
+      const total = filtered.length;
+      const shown = filtered.slice(-this.brainLimit);
+      if (total > shown.length) {
+        const moreBtn = el('button', 'tactile-btn', `Show earlier (${total - shown.length} older)`);
+        moreBtn.type = 'button';
+        moreBtn.addEventListener('click', () => {
+          this.brainLimit += 60;
+          this.lastRenderSig = this.computeSignature();
+          renderList();
+        });
+        listContainer.append(moreBtn);
+      }
+
+      for (const entry of shown) {
+        listContainer.append(
+          createBrainEntryCard(entry, {
+            rosterById: this.rosterById,
+            expandThinking: this.brainKindFilter === 'thinking',
+            onSelectAgent: (id) => this.callbacks.onSelectAgent(id),
+            onLoadPrompt: this.callbacks.onLoadPrompt,
+          })
+        );
+      }
+    };
+
+    agentSelect.addEventListener('change', () => {
+      this.brainAgentFilter = agentSelect.value;
+      this.lastRenderSig = this.computeSignature();
+      renderList();
+    });
+    searchInput.addEventListener('input', () => {
+      this.brainSearch = searchInput.value;
+      this.lastRenderSig = this.computeSignature();
+      renderList();
+    });
+    for (const item of kindBtns) {
+      item.btn.addEventListener('click', () => {
+        this.brainKindFilter = item.id;
+        for (const other of kindBtns) {
+          other.btn.classList.toggle('is-active', other.id === item.id);
+        }
+        this.lastRenderSig = this.computeSignature();
+        renderList();
+      });
     }
 
-    for (const entry of shown) {
-      this.scrollEl.append(
-        createBrainEntryCard(entry, {
-          rosterById: this.rosterById,
-          expandThinking: this.brainKindFilter === 'thinking',
-          onSelectAgent: (id) => this.callbacks.onSelectAgent(id),
-          onLoadPrompt: this.callbacks.onLoadPrompt,
-        })
-      );
-    }
+    renderList();
   }
 
   private renderFiles(v: DerivedRunView): void {

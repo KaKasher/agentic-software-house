@@ -33,6 +33,7 @@ export interface ServerProbeResult {
   url: string;
   health_url?: string;
   healthy: boolean;
+  port_in_use?: boolean;
   status?: number;
   error?: string;
 }
@@ -65,6 +66,7 @@ export interface RunSummary {
   name: string;
   status: string;
   success: boolean | null;
+  error?: string | null;
   backend: 'live' | 'pi' | 'scripted' | string;
   brief: string;
   rounds: number;
@@ -329,6 +331,7 @@ export interface RunPlaybackState {
   speed: number;
   status: string;
   success: boolean | null;
+  error?: string | null;
   isLiveManaged: boolean;
   brainSyncToTimeline: boolean;
 }
@@ -426,6 +429,7 @@ export type BrainEntry =
 
 export interface DerivedRunView {
   summary: RunSummary;
+  report: Record<string, unknown> | null;
   brief: string;
   acceptanceCriteria: string[];
   tasks: DerivedTaskState[];
@@ -443,6 +447,7 @@ export interface DerivedRunView {
     findings: Array<{ task_id: string; message: string }>;
   }>;
   usage: UsageSummary | null;
+  agentTokenTotals: Record<string, number>;
   markers: TimelineMarker[];
   brainEntries: BrainEntry[];
   agentCurrentTask: Record<string, string | null>;

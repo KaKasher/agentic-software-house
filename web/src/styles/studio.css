@@ -349,10 +349,12 @@ button {
 /* ── Floating Paused Stamp (Top Center) ────────────────────────────────── */
 
 .paused-banner {
+  appearance: none;
   position: fixed;
   top: 64px;
   left: 50%;
   transform: translate(-50%, -8px);
+  max-width: min(520px, calc(100vw - 24px));
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -368,7 +370,14 @@ button {
   text-transform: uppercase;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.15s ease, transform 0.15s ease;
+  z-index: 34;
+  transition: opacity 0.15s ease, transform 0.15s ease, left 0.16s ease;
+}
+
+.paused-banner span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .paused-banner.is-visible {

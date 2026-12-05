@@ -22,6 +22,7 @@ from .events import normalize_usage
 from .llm import normalize_base_url
 from .memory import DEFAULT_MEMORY_PATH, MemoryJournal
 from .roster import DEFAULT_ROSTER, Roster, load_roster, save_roster, validate_roster_data
+from .servers import is_loopback_port_available
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUNS_DIR = REPO_ROOT / 'runs'
@@ -29,7 +30,7 @@ DEFAULT_PROJECTS_DIR = REPO_ROOT / 'projects'
 DEFAULT_STATIC_DIR = REPO_ROOT / 'web' / 'dist'
 FALLBACK_ASSETS_DIR = REPO_ROOT / 'web' / 'assets'
 
-_RUN_MARKERS = ('events.jsonl', 'report.json', 'llm-calls.ndjson', 'worker-logs')
+_RUN_MARKERS = ('events.jsonl', 'report.json', 'llm-calls.ndjson', 'worker-logs', 'managed.json')
 _MEMORY_RECORD_TYPES = frozenset({'event', 'observation', 'memory_update'})
 _SAFE_SEGMENT_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 _RUN_NAME_SLUG_RE = re.compile(r'[^A-Za-z0-9_-]+')
@@ -66,6 +67,64 @@ def _read_json_file(path: Path) -> dict | None:
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def _write_json_file(path: Path, payload: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
+    except OSError:
+        pass
+
+
+_EXC_LINE_RE = re.compile(r'^[A-Za-z0-9_.]+(?:Error|Exception):\s*.+$')
+_LLAMA_PREFIX_RE = re.compile(r'^\d+\.\d+\.\d+\.\d+\s+[IWE]\s+\S+(?:\s+\S+)?:\s*')
+
+
+def _extract_console_error(lines: list[str]) -> str | None:
+    tail = [ln.strip() for ln in lines[-100:] if ln and ln.strip()]
+    if not tail:
+        return None
+
+    exc_line: str | None = None
+    detail_line: str | None = None
+    saw_traceback = False
+
+    for line in tail:
+        if line.startswith('Traceback (most recent call last):'):
+            saw_traceback = True
+            continue
+        if _EXC_LINE_RE.match(line):
+            exc_line = line
+            continue
+        lower = line.lower()
+        if (
+            "couldn't bind" in lower
+            or 'out of memory' in lower
+            or 'exiting due to' in lower
+            or line.startswith('[Duck Studio] Error:')
+            or ' E srv' in line
+        ):
+            cleaned = _LLAMA_PREFIX_RE.sub('', line).strip()
+            if cleaned and 'exiting due to' not in cleaned.lower():
+                detail_line = cleaned
+            elif detail_line is None:
+                detail_line = cleaned
+
+    if exc_line and detail_line and detail_line not in exc_line:
+        msg = f'{exc_line} — {detail_line}'
+    elif exc_line:
+        msg = exc_line
+    elif saw_traceback:
+        msg = detail_line or tail[-1]
+    elif detail_line:
+        msg = detail_line
+    else:
+        return None
+
+    if len(msg) > 260:
+        return msg[:259] + '…'
+    return msg
 
 
 def _read_ndjson(path: Path) -> list[dict]:
@@ -342,13 +401,21 @@ class RunManager:
                 proc = self._active['process']
                 return {
                     'run_id': run_id,
+                    'backend': self._active.get('backend'),
                     'pid': proc.pid,
                     'active': proc.poll() is None,
+                    'stopped': bool(self._active.get('stopped')),
                     'returncode': proc.poll(),
                     'started_at': self._active['started_at'],
                     'finished_at': self._active.get('finished_at'),
+                    'error': self._active.get('error'),
                 }
             return self._history.get(run_id)
+
+    def _write_meta(self, run_id: str, run_dir: Path, payload: dict) -> None:
+        _write_json_file(self.runs_dir / '.managed' / run_id / 'meta.json', payload)
+        if run_dir.is_dir():
+            _write_json_file(run_dir / 'managed.json', payload)
 
     def list_projects(self) -> list[dict]:
         projects: list[dict] = [
@@ -389,19 +456,37 @@ class RunManager:
         try:
             normalized = normalize_base_url(url)
         except ValueError as error:
-            return {'url': url, 'healthy': False, 'error': str(error)}
+            return {'url': url, 'healthy': False, 'port_in_use': False, 'error': str(error)}
         parts = urlsplit(normalized)
         health_url = f'{parts.scheme}://{parts.netloc}/health'
+        port = parts.port or (443 if parts.scheme == 'https' else 80)
+        host = parts.hostname or ''
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(health_url, timeout=0.5) as resp:
-                return {'url': normalized, 'health_url': health_url, 'healthy': resp.status == 200, 'status': resp.status}
+                return {
+                    'url': normalized,
+                    'health_url': health_url,
+                    'healthy': resp.status == 200,
+                    'port_in_use': True,
+                    'status': resp.status,
+                }
         except urllib.error.HTTPError as error:
             code = error.code
             error.close()
-            return {'url': normalized, 'health_url': health_url, 'healthy': False, 'status': code}
+            return {'url': normalized, 'health_url': health_url, 'healthy': False, 'port_in_use': True, 'status': code}
         except (urllib.error.URLError, OSError, ValueError) as error:
-            return {'url': normalized, 'health_url': health_url, 'healthy': False, 'error': str(error)}
+            port_in_use = False
+            if host in ('127.0.0.1', 'localhost', '::1'):
+                bind_host = '127.0.0.1' if host == 'localhost' else host
+                port_in_use = not is_loopback_port_available(port, bind_host)
+            return {
+                'url': normalized,
+                'health_url': health_url,
+                'healthy': False,
+                'port_in_use': port_in_use,
+                'error': str(error),
+            }
 
     def check_servers(self, pi_url: str = 'http://127.0.0.1:8080',
                       planner_url: str = 'http://127.0.0.1:8082') -> dict:
@@ -582,6 +667,7 @@ class RunManager:
 
             entry = {
                 'run_id': run_id,
+                'backend': backend,
                 'run_dir': run_dir,
                 'console_path': console_path,
                 'process': process,
@@ -590,7 +676,21 @@ class RunManager:
                 'started_at': started_at,
                 'finished_at': None,
                 'returncode': None,
+                'stopped': False,
+                'error': None,
+                'finalized': threading.Event(),
             }
+            self._write_meta(run_id, run_dir, {
+                'run_id': run_id,
+                'backend': backend,
+                'pid': process.pid,
+                'active': True,
+                'stopped': False,
+                'returncode': None,
+                'started_at': started_at,
+                'finished_at': None,
+                'error': None,
+            })
             self._active = entry
 
             waiter = threading.Thread(
@@ -617,30 +717,63 @@ class RunManager:
                 entry['log_file'].close()
             except OSError:
                 pass
+        with self._lock:
+            stopped = bool(entry.get('stopped'))
+        run_id: str = entry['run_id']
         run_dir: Path = entry['run_dir']
         console_path: Path = entry['console_path']
+        if stopped:
+            try:
+                with console_path.open('ab') as handle:
+                    handle.write(b'\n[Duck Studio] Run stopped by user.\n')
+                    handle.flush()
+            except OSError:
+                pass
+        err: str | None = None
+        if stopped:
+            err = 'Run stopped by user.'
+        elif code != 0:
+            try:
+                lines = console_path.read_text(encoding='utf-8', errors='replace').splitlines()
+            except OSError:
+                lines = []
+            err = _extract_console_error(lines) or f'Process exited with status {code}'
+
         if run_dir.is_dir() and console_path.is_file():
             try:
                 (run_dir / 'console.log').write_bytes(console_path.read_bytes())
             except OSError:
                 pass
+
+        finished_at = time.time()
+        meta = {
+            'run_id': run_id,
+            'backend': entry.get('backend'),
+            'pid': proc.pid,
+            'active': False,
+            'stopped': stopped,
+            'returncode': code,
+            'started_at': entry['started_at'],
+            'finished_at': finished_at,
+            'error': err,
+        }
+        self._write_meta(run_id, run_dir, meta)
+
         with self._lock:
             entry['returncode'] = code
-            entry['finished_at'] = time.time()
-            self._history[entry['run_id']] = {
-                'run_id': entry['run_id'],
-                'pid': proc.pid,
-                'active': False,
-                'returncode': code,
-                'started_at': entry['started_at'],
-                'finished_at': entry['finished_at'],
-            }
+            entry['finished_at'] = finished_at
+            entry['error'] = err
+            self._history[run_id] = meta
             if self._active is entry:
                 self._active = None
+        entry['finalized'].set()
 
     def stop_run(self, run_id: str) -> dict:
         with self._lock:
             entry = self._active if self._active and self._active['run_id'] == run_id else None
+            if entry is not None:
+                entry['stopped'] = True
+                entry['error'] = 'Run stopped by user.'
         if entry is None:
             raise FileNotFoundError(f'Run {run_id!r} is not currently active')
         proc: subprocess.Popen = entry['process']
@@ -653,7 +786,7 @@ class RunManager:
             except ProcessLookupError:
                 pass
             try:
-                proc.wait(timeout=5.0)
+                proc.wait(timeout=10.0)
             except subprocess.TimeoutExpired:
                 try:
                     if os.name == 'posix':
@@ -663,7 +796,9 @@ class RunManager:
                 except ProcessLookupError:
                     pass
                 proc.wait(timeout=2.0)
-        return {'run_id': run_id, 'stopped': True, 'returncode': proc.poll()}
+        entry['finalized'].wait(timeout=2.0)
+        code = entry.get('returncode') if entry.get('returncode') is not None else proc.poll()
+        return {'run_id': run_id, 'stopped': True, 'returncode': code}
 
 
 class RunStore:
@@ -899,6 +1034,16 @@ class RunStore:
                     _add_usage_dict(by_agent.setdefault(call['agent_id'], _zero_usage_dict()), u)
         return {'total': total, 'by_phase': by_phase, 'by_agent': by_agent}
 
+    def get_managed_meta(self, run_id: str, run_dir: Path) -> dict | None:
+        if self.run_manager is not None:
+            live_meta = self.run_manager.get_managed_state(run_id)
+            if live_meta is not None:
+                return live_meta
+        direct = _read_json_file(run_dir / 'managed.json')
+        if direct is not None:
+            return direct
+        return _read_json_file(self.runs_dir / '.managed' / run_id / 'meta.json')
+
     def get_run_summary(self, run_id: str) -> dict:
         run_dir = self.resolve_run_dir(run_id)
         report = _read_json_file(run_dir / 'report.json')
@@ -909,20 +1054,48 @@ class RunStore:
         worker_logs_dir = run_dir / 'worker-logs'
         has_worker_logs = worker_logs_dir.is_dir() and any(worker_logs_dir.glob('worker-*.ndjson'))
         is_live_managed = self.run_manager is not None and self.run_manager.is_managed_active(run_id)
+        managed = self.get_managed_meta(run_id, run_dir)
+        mtime = self._compute_run_mtime(run_dir, run_id)
 
         finished_ev = next((ev for ev in reversed(events) if ev.get('type') == 'run_finished'), None)
+        error: str | None = None
         if is_live_managed:
             status = 'running'
             success = None
         elif report is not None:
             status = str(report.get('status') or ('accepted' if report.get('success') else 'finished'))
             success = report.get('success')
+            err_val = report.get('error')
+            error = str(err_val) if isinstance(err_val, str) and err_val.strip() else None
         elif finished_ev is not None and isinstance(finished_ev.get('data'), dict):
             status = str(finished_ev['data'].get('status') or 'finished')
             success = finished_ev['data'].get('success')
         else:
-            status = 'in_progress'
-            success = None
+            console_lines = self.get_console_lines(run_id, limit=120)
+            console_err = _extract_console_error(console_lines)
+            if managed and managed.get('stopped'):
+                status = 'stopped'
+                success = False
+                error = managed.get('error') or 'Run stopped by user.'
+            elif any('[Duck Studio] Run stopped by user.' in ln for ln in console_lines):
+                status = 'stopped'
+                success = False
+                error = 'Run stopped by user.'
+            elif managed and managed.get('active') is False and managed.get('returncode') is not None:
+                status = 'crashed'
+                success = False
+                error = managed.get('error') or console_err or f"Process exited with status {managed['returncode']}"
+            elif console_err:
+                status = 'crashed'
+                success = False
+                error = console_err
+            elif (time.time() - mtime) > 60.0:
+                status = 'interrupted'
+                success = False
+                error = 'Run ended before completing (no report.json).'
+            else:
+                status = 'in_progress'
+                success = None
 
         brief = ''
         if report and isinstance(report.get('brief'), str):
@@ -936,8 +1109,10 @@ class RunStore:
                     except OSError:
                         pass
 
-        backend = (report.get('backend') if report else None) or (
-            'live' if (has_events or has_llm_calls) else ('pi' if has_worker_logs else 'scripted')
+        backend = (
+            (report.get('backend') if report else None)
+            or (managed.get('backend') if managed else None)
+            or ('live' if (has_events or has_llm_calls) else ('pi' if has_worker_logs else 'scripted'))
         )
 
         rounds = report.get('rounds') if report else None
@@ -969,6 +1144,7 @@ class RunStore:
             'name': run_id,
             'status': status,
             'success': success,
+            'error': error,
             'backend': backend,
             'brief': brief,
             'rounds': rounds,
@@ -984,7 +1160,7 @@ class RunStore:
             'tasks_completed': tasks_completed,
             'usage': usage,
             'personas': report.get('personas') if report else None,
-            'mtime': self._compute_run_mtime(run_dir, run_id),
+            'mtime': mtime,
             'is_live_managed': is_live_managed,
         }
 
@@ -1439,10 +1615,28 @@ def make_handler_class(
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def _send_error_json(self, status: int, message: str) -> None:
             self._send_json(status, {'error': message})
+
+        def _drain_request_body(self) -> None:
+            raw_len = self.headers.get('Content-Length')
+            if not raw_len:
+                return
+            try:
+                length = int(raw_len)
+            except ValueError:
+                self.close_connection = True
+                return
+            if length < 0 or length > _MAX_BODY_BYTES:
+                self.close_connection = True
+                return
+            if length > 0:
+                self.rfile.read(length)
 
         def _read_json_body(self) -> dict:
             try:
@@ -1648,6 +1842,13 @@ def make_handler_class(
                 return emitted
 
             try:
+                initial_summary = store.get_run_summary(run_id)
+                if initial_summary['status'] not in ('running', 'in_progress'):
+                    while poll_once():
+                        pass
+                    write_frame('run_complete', store.get_run_summary(run_id), event_id=cursor_id())
+                    return
+
                 while True:
                     emitted = poll_once()
                     managed_state = manager.get_managed_state(run_id)
@@ -1825,6 +2026,7 @@ def make_handler_class(
         def do_PUT(self) -> None:
             path = urlsplit(self.path).path
             if path != '/api/roster':
+                self._drain_request_body()
                 self._send_error_json(HTTPStatus.NOT_FOUND, 'Not found')
                 return
             try:
@@ -1862,6 +2064,7 @@ def make_handler_class(
 
             route = self._parse_run_route(path)
             if route is not None and route[1] == 'stop':
+                self._drain_request_body()
                 try:
                     result = manager.stop_run(route[0])
                 except FileNotFoundError as error:
@@ -1870,6 +2073,7 @@ def make_handler_class(
                 self._send_json(HTTPStatus.OK, result)
                 return
 
+            self._drain_request_body()
             self._send_error_json(HTTPStatus.NOT_FOUND, 'Not found')
 
     return StudioRequestHandler

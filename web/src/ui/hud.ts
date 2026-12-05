@@ -35,6 +35,8 @@ export interface HudCallbacks {
   onToggleRunPanel: () => void;
   onRetryBackend: () => void;
   onOpenAgentInRunPanel: (agentId: string) => void;
+  onOpenConsoleError: () => void;
+  onSelectMemoryJournal: (journal: string) => void;
   onLoadPrompt: (seq: number) => Promise<Array<{ role: string; content: string }> | null>;
   onSaveAgentProfile: (profile: ApiAgentProfile) => Promise<void>;
   onScenarioChange: (preset: ScenarioPreset) => void;
@@ -55,7 +57,7 @@ export interface HudCallbacks {
 const MAX_ACTIVITY_ITEMS = 5;
 
 const SCENARIO_OPTIONS: ReadonlyArray<{ id: ScenarioPreset; label: string }> = [
-  { id: 'sandbox', label: 'Sandbox' },
+  { id: 'sandbox', label: 'Free Roam' },
   { id: 'sprint', label: 'Sprint' },
   { id: 'rework', label: 'Rework!' },
   { id: 'celebrate', label: 'Ship!' },
@@ -268,7 +270,9 @@ export class StudioHud {
   private readonly rootEl: HTMLDivElement;
   private readonly hudLayerEl: HTMLDivElement;
   private readonly officeCanvas: HTMLCanvasElement;
-  private readonly pausedBannerEl: HTMLDivElement;
+  private readonly pausedBannerEl: HTMLButtonElement;
+  private readonly pausedBannerDotEl: HTMLSpanElement;
+  private readonly pausedBannerLabelEl: HTMLSpanElement;
   private readonly navHintEl: HTMLDivElement;
 
   private readonly modeBtns = new Map<StudioMode, HTMLButtonElement>();
@@ -353,6 +357,7 @@ export class StudioHud {
   private currentSelectedId: string | null = null;
   private lastDrawerOpen: boolean | null = null;
   private lastInspectedProfileSig = '';
+  private lastBannerSig = '';
   private lastInspectorActionLabel = '';
   private lastInspectorActionTone = '';
   private lastInspectorStatus = '';
@@ -532,10 +537,18 @@ export class StudioHud {
     timeTray.append(this.pauseBtn, this.speedBtn, this.muteBtn);
     topRight.append(cameraTray, timeTray);
 
-    // ── Paused Stamp + Quiet Navigation Hint + Floor Swatch Picker ────────
-    this.pausedBannerEl = createEl('div', 'paused-banner');
+    // ── Paused / Status Stamp + Quiet Navigation Hint + Floor Swatch Picker ──
+    this.pausedBannerEl = createEl('button', 'paused-banner');
+    this.pausedBannerEl.type = 'button';
     this.pausedBannerEl.setAttribute('aria-live', 'polite');
-    this.pausedBannerEl.append(createEl('span', 'paused-dot'), createEl('span', undefined, 'Paused'));
+    this.pausedBannerDotEl = createEl('span', 'paused-dot');
+    this.pausedBannerLabelEl = createEl('span', undefined, 'Paused');
+    this.pausedBannerEl.append(this.pausedBannerDotEl, this.pausedBannerLabelEl);
+    this.pausedBannerEl.addEventListener('click', () => {
+      if (this.studioMode === 'runs' && this.pausedBannerEl.classList.contains('is-clickable')) {
+        this.callbacks.onOpenConsoleError();
+      }
+    });
 
     this.navHintEl = createEl('div', 'nav-hint', 'Drag to pan · Scroll to zoom · Click a duck');
 
@@ -817,17 +830,23 @@ export class StudioHud {
     }
     this.scenarioTrayEl.classList.toggle('is-hidden-el', mode !== 'sandbox');
     this.runsBarTrayEl.classList.toggle('is-hidden-el', mode !== 'runs');
+    this.pauseBtn.classList.toggle('is-hidden-el', mode === 'runs');
+    this.speedBtn.classList.toggle('is-hidden-el', mode === 'runs');
     this.cmdSectionEl.classList.toggle('is-hidden-el', mode !== 'sandbox');
     this.runAgentBoxEl.classList.toggle('is-hidden-el', mode !== 'runs');
     this.inspectorCardEl.classList.toggle('is-runs-mode', mode === 'runs');
     this.lastRunAgentSig = '';
     this.lastBrainSig = '';
     this.lastMemorySig = '';
+    this.lastBannerSig = '';
+    this.lastPaused = null;
+    this.lastSpeed = null;
   }
 
-  public setRunPanelOpenState(open: boolean): void {
+  public setRunPanelOpenState(open: boolean, wide = false): void {
     this.feedToggleBtn.classList.toggle('is-active', open);
     this.feedToggleBtn.setAttribute('aria-pressed', String(open));
+    this.hudLayerEl.classList.toggle('has-run-panel-wide', open && wide);
   }
 
   public setRunContext(
@@ -976,7 +995,61 @@ export class StudioHud {
       this.pauseBtn.setAttribute('aria-pressed', String(effectivePaused));
       this.pauseIconSlot.replaceChildren(createPixelIcon(effectivePaused ? 'play' : 'pause'));
       this.pauseLabelEl.textContent = effectivePaused ? 'Play' : 'Pause';
-      this.pausedBannerEl.classList.toggle('is-visible', effectivePaused);
+    }
+
+    let bannerVisible = false;
+    let bannerText = 'Paused';
+    let bannerTone: 'paused' | 'error' | 'warn' = 'paused';
+    let bannerClickable = false;
+    let bannerTitle = '';
+
+    if (this.studioMode === 'sandbox') {
+      bannerVisible = snapshot.paused;
+    } else if (this.latestPlayback) {
+      const pb = this.latestPlayback;
+      if (pb.mode === 'live') {
+        if (pb.behindLive && pb.paused) {
+          bannerVisible = true;
+          bannerText = 'Replay Paused · Behind Live';
+        }
+      } else if (
+        pb.status === 'crashed' ||
+        (Boolean(pb.error) && pb.success === false && pb.status !== 'stopped' && pb.status !== 'interrupted')
+      ) {
+        const rawErr = pb.error || 'Process exited unexpectedly';
+        const shortErr = rawErr.length > 54 ? rawErr.slice(0, 53) + '…' : rawErr;
+        bannerVisible = true;
+        bannerTone = 'error';
+        bannerClickable = true;
+        bannerText = `Run Crashed: ${shortErr} · Console`;
+        bannerTitle = rawErr;
+      } else if (pb.status === 'stopped') {
+        bannerVisible = true;
+        bannerTone = 'warn';
+        bannerClickable = true;
+        bannerText = 'Run Stopped · Console';
+        bannerTitle = 'Click to view Console output';
+      } else if (pb.status === 'interrupted') {
+        bannerVisible = true;
+        bannerTone = 'warn';
+        bannerClickable = true;
+        bannerText = 'Run Interrupted · Console';
+        bannerTitle = pb.error || 'Run exited before finishing';
+      } else if (pb.paused && pb.totalEvents > 0 && pb.eventIndex < pb.totalEvents) {
+        bannerVisible = true;
+        bannerText = 'Replay Paused';
+      }
+    }
+
+    const bannerSig = `${bannerVisible}|${bannerTone}|${bannerClickable}|${bannerText}|${bannerTitle}`;
+    if (bannerSig !== this.lastBannerSig) {
+      this.lastBannerSig = bannerSig;
+      this.pausedBannerEl.classList.toggle('is-visible', bannerVisible);
+      this.pausedBannerEl.classList.toggle('is-error', bannerTone === 'error');
+      this.pausedBannerEl.classList.toggle('is-warn', bannerTone === 'warn');
+      this.pausedBannerEl.classList.toggle('is-clickable', bannerClickable);
+      this.pausedBannerLabelEl.textContent = bannerText;
+      this.pausedBannerEl.title = bannerTitle;
     }
 
     if (this.lastSpeed !== effectiveSpeed) {
@@ -1146,15 +1219,15 @@ export class StudioHud {
     const v = this.latestRunView;
     const ownedTasks = v ? v.tasks.filter((t) => t.owner === agentId) : [];
     const activeTid = v?.agentCurrentTask[agentId] ?? null;
-    const agentTok = v?.usage?.by_agent?.[agentId]?.total_tokens ?? 0;
+    const agentTok = v ? (v.agentTokenTotals[agentId] ?? 0) : 0;
     const entriesCount = v ? v.brainEntries.filter((e) => e.agentId === agentId).length : 0;
-    const sig = `${v?.summary.id ?? ''}:${agentId}:${activeTid ?? ''}:${ownedTasks.map((t) => t.status).join(',')}:${agentTok}:${entriesCount}`;
+    const sig = `${v?.summary.id ?? ''}:${agentId}:${activeTid ?? ''}:${ownedTasks.map((t) => t.status).join(',')}:${agentTok}:${entriesCount}:${v?.summary.has_llm_calls}`;
     if (sig === this.lastRunAgentSig) return;
     this.lastRunAgentSig = sig;
 
     this.runAgentBoxEl.textContent = '';
     if (!v) {
-      this.runAgentBoxEl.append(createEl('p', 'studio-body-text', 'No run loaded yet.'));
+      this.runAgentBoxEl.append(createEl('p', 'studio-body-text', 'Loading run data…'));
       return;
     }
 
@@ -1178,12 +1251,18 @@ export class StudioHud {
     brainBtn.type = 'button';
     brainBtn.addEventListener('click', () => this.setInspectorTab('brain'));
     this.runAgentBoxEl.append(brainBtn);
+
+    if (entriesCount === 0 && !v.summary.has_llm_calls && agentTok > 0) {
+      this.runAgentBoxEl.append(
+        createEl('p', 'studio-body-text', 'Note: token count is from report.json; LLM trace logs were not captured on this run.')
+      );
+    }
   }
 
   private syncAgentBrainTab(agentId: string): void {
     const v = this.latestRunView;
     const entries = v ? v.brainEntries.filter((e) => e.agentId === agentId) : [];
-    const sig = `${v?.summary.id ?? ''}:${agentId}:${this.brainFilter}:${entries.length}:${entries[entries.length - 1]?.id ?? ''}`;
+    const sig = `${v?.summary.id ?? ''}:${agentId}:${this.brainFilter}:${entries.length}:${entries[entries.length - 1]?.id ?? ''}:${v?.summary.has_llm_calls}`;
     if (sig === this.lastBrainSig) return;
     this.lastBrainSig = sig;
 
@@ -1236,9 +1315,13 @@ export class StudioHud {
     });
 
     if (filtered.length === 0) {
-      this.inspectorBrainPaneEl.append(
-        createEl('p', 'studio-body-text', 'No brain traces recorded for this colleague up to the current timeline position.')
-      );
+      const msg =
+        entries.length === 0 && !v.summary.has_llm_calls
+          ? 'No brain or worker trace logs were saved for this colleague (older runs logged summary tokens in report.json only).'
+          : entries.length === 0
+            ? 'No brain traces recorded for this colleague up to the current timeline position.'
+            : `No ${this.brainFilter} entries recorded for this colleague.`;
+      this.inspectorBrainPaneEl.append(createEl('p', 'studio-body-text', msg));
       return;
     }
 
@@ -1258,7 +1341,8 @@ export class StudioHud {
   private syncAgentMemoryTab(agentId: string): void {
     const m = this.latestMemory;
     const snap = m?.by_agent?.[agentId];
-    const sig = `${m?.path ?? ''}:${m?.replay_until ?? ''}:${agentId}:${snap?.recollections.length ?? 0}:${snap?.relationships.length ?? 0}`;
+    const journalsSig = (m?.available_journals ?? []).map((j) => j.id).join(',');
+    const sig = `${m?.path ?? ''}:${m?.replay_until ?? ''}:${journalsSig}:${agentId}:${snap?.recollections.length ?? 0}:${snap?.relationships.length ?? 0}`;
     if (sig === this.lastMemorySig) return;
     this.lastMemorySig = sig;
 
@@ -1269,9 +1353,27 @@ export class StudioHud {
     }
     const rosterById = new Map(this.latestRoster.map((p) => [p.id, p]));
     if (m) {
-      this.inspectorMemoryPaneEl.append(
-        createEl('span', 'mono-badge', `Journal: ${m.name}${m.replay_until ? ` (≤#${m.replay_until})` : ''}`)
-      );
+      const bar = createEl('div', 'filter-strip');
+      if (m.available_journals.length > 0) {
+        const sel = createEl('select', 'studio-select');
+        sel.setAttribute('aria-label', 'Memory journal');
+        sel.style.flex = '1 1 auto';
+        for (const j of m.available_journals) {
+          const opt = createEl('option', undefined, j.id);
+          opt.value = j.id;
+          sel.append(opt);
+        }
+        const match = m.available_journals.find((j) => j.path === m.path || j.name === m.name);
+        if (match) sel.value = match.id;
+        sel.addEventListener('change', () => this.callbacks.onSelectMemoryJournal(sel.value));
+        bar.append(sel);
+      } else {
+        bar.append(createEl('span', 'mono-badge', `Journal: ${m.name}`));
+      }
+      if (m.replay_until) {
+        bar.append(createEl('span', 'mono-badge is-info', `≤ #${m.replay_until}`));
+      }
+      this.inspectorMemoryPaneEl.append(bar);
     }
     this.inspectorMemoryPaneEl.append(
       renderAgentMemorySection(agentId, snap, rosterById, (id) => this.callbacks.onSelectDuck(id))
@@ -1288,43 +1390,58 @@ export class StudioHud {
     card.append(createEl('div', 'studio-card-title', `Edit ${profile.id} in config/agents.json`));
 
     const fName = createEl('div', 'form-field');
-    fName.append(createEl('label', 'form-label', 'Name'));
+    const idName = `edit-name-${profile.id}`;
+    const lblName = createEl('label', 'form-label', 'Name');
+    lblName.htmlFor = idName;
     const inName = createEl('input', 'studio-input');
+    inName.id = idName;
     inName.value = profile.name;
-    fName.append(inName);
+    fName.append(lblName, inName);
 
     const fRole = createEl('div', 'form-field');
-    fRole.append(createEl('label', 'form-label', 'Role'));
+    const idRole = `edit-role-${profile.id}`;
+    const lblRole = createEl('label', 'form-label', 'Role');
+    lblRole.htmlFor = idRole;
     const selRole = createEl('select', 'studio-select');
+    selRole.id = idRole;
     for (const r of ['worker', 'team_lead', 'final_reviewer'] as const) {
       const opt = createEl('option', undefined, r);
       opt.value = r;
       selRole.append(opt);
     }
     selRole.value = profile.role;
-    fRole.append(selRole);
+    fRole.append(lblRole, selRole);
 
     const fModel = createEl('div', 'form-field');
-    fModel.append(createEl('label', 'form-label', 'Model'));
+    const idModel = `edit-model-${profile.id}`;
+    const lblModel = createEl('label', 'form-label', 'Model');
+    lblModel.htmlFor = idModel;
     const inModel = createEl('input', 'studio-input');
+    inModel.id = idModel;
     inModel.value = profile.model;
-    fModel.append(inModel);
+    fModel.append(lblModel, inModel);
 
     const fSpec = createEl('div', 'form-field');
-    fSpec.append(createEl('label', 'form-label', 'Specialties (comma-separated)'));
+    const idSpec = `edit-spec-${profile.id}`;
+    const lblSpec = createEl('label', 'form-label', 'Specialties (comma-separated)');
+    lblSpec.htmlFor = idSpec;
     const inSpec = createEl('input', 'studio-input');
+    inSpec.id = idSpec;
     inSpec.value = profile.specialties.join(', ');
-    fSpec.append(inSpec);
+    fSpec.append(lblSpec, inSpec);
 
     const fPrompt = createEl('div', 'form-field');
-    fPrompt.append(createEl('label', 'form-label', 'Persona Prompt (one line per sentence)'));
+    const idPrompt = `edit-prompt-${profile.id}`;
+    const lblPrompt = createEl('label', 'form-label', 'Persona Prompt (one line per sentence)');
+    lblPrompt.htmlFor = idPrompt;
     const inPrompt = createEl('textarea', 'studio-textarea');
+    inPrompt.id = idPrompt;
     inPrompt.rows = 5;
     inPrompt.value = (profile.personaPrompt && profile.personaPrompt.length > 0
       ? profile.personaPrompt
       : [profile.personaSummary]
     ).join('\n');
-    fPrompt.append(inPrompt);
+    fPrompt.append(lblPrompt, inPrompt);
 
     const feedbackEl = createEl('div', 'is-hidden-el');
 

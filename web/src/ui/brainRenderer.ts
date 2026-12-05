@@ -26,17 +26,121 @@ export function formatTokens(n: number | undefined | null): string {
   return String(n);
 }
 
-function summarizeToolArgs(name: string, args: unknown): string {
-  if (!args || typeof args !== 'object') return '';
+function shortenWorkspacePaths(raw: string): string {
+  return raw.replace(
+    /(?:\/[^\s'"]+)?\/runs\/(?:[^/\s]+\/){1,2}(?:worktrees\/[^/\s]+|candidate)(?:\/|$)/g,
+    './'
+  );
+}
+
+function summarizeToolArgs(name: string, args: unknown): { preview: string; full: string } {
+  if (!args || typeof args !== 'object') return { preview: '', full: '' };
   const obj = args as Record<string, unknown>;
-  if (typeof obj.path === 'string') return obj.path;
-  if (typeof obj.command === 'string') return obj.command;
+  if (typeof obj.path === 'string') {
+    return { preview: shortenWorkspacePaths(obj.path), full: obj.path };
+  }
+  if (typeof obj.command === 'string') {
+    return { preview: shortenWorkspacePaths(obj.command), full: obj.command };
+  }
   if (name === 'send_message' && typeof obj.to === 'string') {
-    return `-> ${obj.to} (${String(obj.kind ?? 'chat')})`;
+    const msg = `-> ${obj.to} (${String(obj.kind ?? 'chat')})`;
+    return { preview: msg, full: msg };
   }
   const keys = Object.keys(obj);
-  if (keys.length === 0) return '';
-  return JSON.stringify(obj).slice(0, 64);
+  if (keys.length === 0) return { preview: '', full: '' };
+  const raw = JSON.stringify(obj);
+  return { preview: shortenWorkspacePaths(raw).slice(0, 64), full: raw };
+}
+
+function appendInlineMarkdown(parent: HTMLElement, text: string): void {
+  const tokenRe = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      parent.append(document.createTextNode(text.slice(lastIdx, match.index)));
+    }
+    const tok = match[0];
+    if (tok.startsWith('**') && tok.endsWith('**')) {
+      parent.append(el('strong', undefined, tok.slice(2, -2)));
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
+      parent.append(el('code', 'inline-code', tok.slice(1, -1)));
+    } else if (tok.startsWith('*') && tok.endsWith('*')) {
+      parent.append(el('em', undefined, tok.slice(1, -1)));
+    } else {
+      parent.append(document.createTextNode(tok));
+    }
+    lastIdx = match.index + tok.length;
+  }
+  if (lastIdx < text.length) {
+    parent.append(document.createTextNode(text.slice(lastIdx)));
+  }
+}
+
+export function renderFormattedText(container: HTMLElement, raw: string, className = 'studio-body-text'): void {
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        const bodyKeys = ['detail', 'message', 'summary', 'comment', 'suggestion', 'reason'] as const;
+        const box = el('div', 'structured-comment');
+        const headRow = el('div', 'studio-card-title');
+        let renderedStructured = false;
+
+        if (typeof obj.severity === 'string' && obj.severity.trim()) {
+          headRow.append(el('span', 'mono-badge is-warn', obj.severity.trim()));
+          renderedStructured = true;
+        }
+        if (typeof obj.file === 'string' && obj.file.trim()) {
+          const lineSuffix = obj.line !== undefined ? `:${String(obj.line)}` : '';
+          headRow.append(el('code', 'inline-code', `${obj.file.trim()}${lineSuffix}`));
+          renderedStructured = true;
+        }
+        const headingText =
+          typeof obj.issue === 'string' ? obj.issue :
+          typeof obj.title === 'string' ? obj.title : '';
+        if (headingText.trim()) {
+          const strong = el('strong', 'structured-comment-title');
+          appendInlineMarkdown(strong, headingText.trim());
+          headRow.append(strong);
+          renderedStructured = true;
+        }
+        if (headRow.childElementCount > 0) {
+          box.append(headRow);
+        }
+
+        for (const k of bodyKeys) {
+          const val = obj[k];
+          if (typeof val === 'string' && val.trim()) {
+            const p = el('p', className);
+            appendInlineMarkdown(p, val.trim());
+            box.append(p);
+            renderedStructured = true;
+          }
+        }
+
+        if (renderedStructured) {
+          container.append(box);
+          return;
+        }
+      }
+    } catch {
+      // fall back to prose/markdown rendering
+    }
+  }
+
+  const lines = trimmed.split('\n');
+  for (const line of lines) {
+    const clean = line.trimEnd();
+    if (!clean.trim()) continue;
+    const p = el('p', className);
+    appendInlineMarkdown(p, clean.replace(/^#{1,4}\s+/, ''));
+    container.append(p);
+  }
 }
 
 function formatJsonPretty(val: unknown): string {
@@ -141,9 +245,11 @@ export function createBrainEntryCard(entry: BrainEntry, opts: BrainCardOptions):
       const det = el('details', 'tool-call-card');
       const sum = el('summary', 'tool-call-summary');
       sum.append(el('span', 'mono-badge is-info', tc.name));
-      const preview = summarizeToolArgs(tc.name, tc.args);
-      if (preview) {
-        sum.append(el('span', 'tool-arg-preview', preview));
+      const argInfo = summarizeToolArgs(tc.name, tc.args);
+      if (argInfo.preview) {
+        const argEl = el('span', 'tool-arg-preview', argInfo.preview);
+        argEl.title = argInfo.full;
+        sum.append(argEl);
       }
       if (typeof tc.durationMs === 'number') {
         sum.append(el('span', 'mono-badge', `${tc.durationMs}ms`));
@@ -336,7 +442,7 @@ export function renderTeamMemoryOverview(
   stats.append(
     makeStat('Events', String(memory.stats.events)),
     makeStat('Relations', String(memory.stats.relationships)),
-    makeStat('Notes', `${memory.stats.open} open / ${memory.stats.resolved} ok`)
+    makeStat('Open / OK', `${memory.stats.open} / ${memory.stats.resolved}`)
   );
   wrap.append(stats);
 

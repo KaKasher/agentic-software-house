@@ -204,16 +204,21 @@ async function bootstrap(): Promise<void> {
   let timelineBar: TimelineBar;
   let modals: StudioModals;
 
-  const openRunPanelSafe = (open: boolean, tab?: RunPanelTab, agentFilter?: string): void => {
+  const openRunPanelSafe = (
+    open: boolean,
+    tab?: RunPanelTab,
+    agentFilter?: string,
+    wide?: boolean
+  ): void => {
     if (open && window.innerWidth < 1024) {
       sim.setSelectedDuck(null);
       camera.setFollowingDuckId(null);
     }
     if (tab !== undefined) {
-      runPanel.setTab(tab, { agentFilter });
+      runPanel.setTab(tab, { agentFilter, wide });
     }
     runPanel.setOpen(open);
-    hud.setRunPanelOpenState(runPanel.getIsOpen());
+    hud.setRunPanelOpenState(runPanel.getIsOpen(), runPanel.getIsWide());
     if (open) {
       runPanel.update(
         director.getDerivedView(),
@@ -245,7 +250,7 @@ async function bootstrap(): Promise<void> {
     } else {
       if (window.innerWidth < 1024 && runPanel.getIsOpen()) {
         runPanel.setOpen(false);
-        hud.setRunPanelOpenState(false);
+        hud.setRunPanelOpenState(false, runPanel.getIsWide());
       }
       sim.setSelectedDuck(duckId);
       if (camera.getFollowingDuckId() && camera.getFollowingDuckId() !== duckId) {
@@ -359,6 +364,14 @@ async function bootstrap(): Promise<void> {
     studioMode = 'runs';
     hud.setStudioMode('runs');
 
+    if (!targetRunId && director.reactivate()) {
+      if (window.innerWidth >= 1024) {
+        openRunPanelSafe(true);
+      }
+      syncNow();
+      return;
+    }
+
     const desiredRun = targetRunId ?? director.getLastRunId();
     if (desiredRun) {
       await director.loadRun(desiredRun);
@@ -408,7 +421,15 @@ async function bootstrap(): Promise<void> {
       void probeBackend();
     },
     onOpenAgentInRunPanel: (agentId) => {
-      openRunPanelSafe(true, 'brains', agentId);
+      openRunPanelSafe(true, 'brains', agentId, true);
+    },
+    onOpenConsoleError: () => {
+      openRunPanelSafe(true, 'feed');
+      runPanel.openConsole();
+      syncNow();
+    },
+    onSelectMemoryJournal: (journal) => {
+      void director.loadMemoryJournal(journal || null, null);
     },
     onLoadPrompt: async (seq) => {
       const full = await director.fetchLlmPrompt(seq);
@@ -496,6 +517,9 @@ async function bootstrap(): Promise<void> {
     onSelectMemoryJournal: (journal, replayUntil) => {
       void director.loadMemoryJournal(journal || null, replayUntil);
     },
+    onWideChange: (wide) => {
+      hud.setRunPanelOpenState(runPanel.getIsOpen(), wide);
+    },
   });
 
   timelineBar = new TimelineBar(hud.getHudLayer(), {
@@ -507,7 +531,10 @@ async function bootstrap(): Promise<void> {
     onStopRun: () => {
       const runId = director.getPlaybackState()?.runId;
       if (runId) {
-        void api.stopRun(runId).catch(() => undefined);
+        void api
+          .stopRun(runId)
+          .then(() => director.refreshCurrentRun())
+          .catch(() => undefined);
       }
     },
   });

@@ -217,6 +217,9 @@ class LiveBackend:
     def on_round(self, round_number: int) -> None:
         self._round = round_number
 
+    def abort(self) -> None:
+        self.runner.abort()
+
     def _emit_statuses_locked(self) -> None:
         statuses = {
             p.id: (

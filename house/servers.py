@@ -3,6 +3,7 @@ import http.client
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -175,6 +176,43 @@ def _with_log(message: str, path: Path, offset: int, limit: int = 2000) -> str:
 def _ld_library_path(*dirs: Path) -> str:
     existing = os.environ.get('LD_LIBRARY_PATH')
     return ':'.join([str(d) for d in dirs] + ([existing] if existing else []))
+
+
+def is_loopback_port_available(port: int, host: str = '127.0.0.1') -> bool:
+    """Return True if a loopback TCP port has no active listener and can be bound."""
+    if port <= 0 or port > 65535:
+        return False
+    family = socket.AF_INET6 if ':' in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.15)
+        try:
+            if probe.connect_ex((host, port)) == 0:
+                return False
+        except OSError:
+            pass
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((host, port))
+            return True
+        except OSError:
+            return False
+
+
+def pick_available_loopback_port(preferred: int, host: str = '127.0.0.1',
+                                 *, exclude: set[int] | None = None) -> int:
+    """Return *preferred* if bindable and not excluded; otherwise allocate a free ephemeral port."""
+    blocked = set(exclude or ())
+    if preferred not in blocked and is_loopback_port_available(preferred, host):
+        return preferred
+    family = socket.AF_INET6 if ':' in host else socket.AF_INET
+    for _ in range(20):
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.bind((host, 0))
+            port = int(sock.getsockname()[1])
+        if port not in blocked:
+            return port
+    raise OSError(f'Unable to allocate a free loopback port on {host}')
 
 
 def nanbeige_spec(root: Path, *, port: int = 8080, workers: int = 1, context_per_slot: int = 32768,

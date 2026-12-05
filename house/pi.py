@@ -58,6 +58,39 @@ class PiRunner:
         self.sessions: dict[str, str] = {}
         self._counter = 0
         self._lock = Lock()
+        self._proc_lock = Lock()
+        self._active_procs: set[subprocess.Popen] = set()
+        self._aborted = False
+
+    def abort(self) -> None:
+        with self._proc_lock:
+            self._aborted = True
+            procs = list(self._active_procs)
+        if not procs:
+            return
+        for proc in procs:
+            if proc.poll() is not None:
+                continue
+            if os.name == 'posix':
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            else:
+                proc.terminate()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and any(p.poll() is None for p in procs):
+            time.sleep(0.05)
+        for proc in procs:
+            if proc.poll() is not None:
+                continue
+            if os.name == 'posix':
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                proc.kill()
 
     def run(self, task, path, feedback, *, system_prompt: str | None = None,
             agent_id: str | None = None, office_url: str | None = None,
@@ -170,11 +203,29 @@ class PiRunner:
                         self.sessions[attempt.task_id] = session_file
 
     def _run_worker(self, path, request, stdout, stderr):
+        with self._proc_lock:
+            if self._aborted:
+                raise OSError('Pi worker aborted')
         with stdout.open('wb') as out, stderr.open('wb') as err:
             with subprocess.Popen(
                 ['node', str(PI_WORKER)], cwd=path, stdin=subprocess.PIPE,
                 stdout=out, stderr=err, start_new_session=os.name == 'posix',
             ) as process:
+                aborted_at_start = False
+                with self._proc_lock:
+                    if self._aborted:
+                        aborted_at_start = True
+                    else:
+                        self._active_procs.add(process)
+                if aborted_at_start:
+                    if os.name == 'posix':
+                        try:
+                            os.killpg(process.pid, signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                    else:
+                        process.terminate()
+                    raise OSError('Pi worker aborted')
                 try:
                     process.communicate(
                         json.dumps(request, ensure_ascii=False).encode('utf-8'),
@@ -190,6 +241,9 @@ class PiRunner:
                         process.kill()
                     process.wait()
                     raise
+                finally:
+                    with self._proc_lock:
+                        self._active_procs.discard(process)
                 return process.returncode
 
 
@@ -204,6 +258,9 @@ class PiCheckout(CheckoutDemo):
         self.logs = self.runner.logs
         self.attempts = self.runner.attempts
         self.sessions = self.runner.sessions
+
+    def abort(self) -> None:
+        self.runner.abort()
 
     def work(self, task, path, feedback):
         self.runner.run(task, path, feedback)

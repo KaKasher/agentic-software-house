@@ -5,8 +5,10 @@ import json
 from math import isfinite
 from pathlib import Path
 import shlex
+import signal
 import sys
 from tempfile import TemporaryDirectory
+import threading
 from time import perf_counter
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -18,7 +20,7 @@ from .memory import DEFAULT_MEMORY_PATH, MemoryJournal
 from .orchestrator import run_project
 from .pi import PiCheckout, PiConfig
 from .roster import load_roster
-from .servers import ServerManager, inkling_spec, nanbeige_spec
+from .servers import ServerManager, inkling_spec, nanbeige_spec, pick_available_loopback_port
 from .workspace import Workspace
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +69,17 @@ def _resolve_project_name(project_arg: str | None, brief_arg: str | None, output
     return output.name
 
 
+def _install_sigterm_handler(stack: ExitStack) -> None:
+    if not hasattr(signal, 'SIGTERM') or threading.current_thread() is not threading.main_thread():
+        return
+
+    def _handle_sigterm(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    prev = signal.signal(signal.SIGTERM, _handle_sigterm)
+    stack.callback(signal.signal, signal.SIGTERM, prev)
+
+
 def _local_port(url: str, default: int) -> int:
     parsed = urlsplit(url)
     return parsed.port if parsed.port is not None else default
@@ -85,14 +98,22 @@ def _sorted_attempts(attempts: dict) -> list[dict]:
 
 def _start_managed_servers(stack: ExitStack, worker_ep: Endpoint, planner_ep: Endpoint,
                            workers: int, *, dspark: bool, log_dir: Path, emit):
+    req_worker_port = _local_port(worker_ep.base_url, 8080)
+    req_planner_port = _local_port(planner_ep.base_url, 8082)
+    worker_port = pick_available_loopback_port(req_worker_port)
+    planner_port = pick_available_loopback_port(req_planner_port, exclude={worker_port})
+    if worker_port != req_worker_port:
+        emit(f'Port {req_worker_port} is already in use; using free port {worker_port} for managed worker server')
+    if planner_port != req_planner_port:
+        emit(f'Port {req_planner_port} is already in use; using free port {planner_port} for managed planner server')
     specs = {
         'worker': nanbeige_spec(
-            REPO_ROOT, port=_local_port(worker_ep.base_url, 8080),
+            REPO_ROOT, port=worker_port,
             workers=workers, context_per_slot=worker_ep.context_window,
             model_alias=worker_ep.model,
         ),
         'planner': inkling_spec(
-            REPO_ROOT, port=_local_port(planner_ep.base_url, 8082),
+            REPO_ROOT, port=planner_port,
             context=planner_ep.context_window, model_alias=planner_ep.model,
             dspark=dspark,
         ),
@@ -294,6 +315,7 @@ def main(argv=None):
 
     servers = None
     with ExitStack() as stack:
+        _install_sigterm_handler(stack)
         if args.backend == 'live':
             if args.seed is not None:
                 seed = args.seed

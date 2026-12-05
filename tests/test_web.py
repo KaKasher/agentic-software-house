@@ -3,6 +3,7 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 import shutil
+import socket
 from tempfile import TemporaryDirectory
 import threading
 import time
@@ -467,10 +468,66 @@ class WebServerTests(unittest.TestCase):
                     self.assertEqual(st_b, 409)
                     self.assertIn('already active', err_b['error'])
 
-                    st_stop, stopped = http_json(f'{base_url}/api/runs/{launched_a["run_id"]}/stop', method='POST', payload={})
-                    self.assertEqual(st_stop, 200)
+                    # Verify POST /stop on HTTP/1.1 keep-alive followed immediately by GET on same connection
+                    (runs_dir / launched_a['run_id']).mkdir(parents=True, exist_ok=True)
+                    (runs_dir / launched_a['run_id'] / 'events.jsonl').write_text(
+                        json.dumps({'seq': 1, 'seconds': 0.1, 'type': 'phase_changed', 'data': {'phase': 'plan'}}) + '\n',
+                        encoding='utf-8',
+                    )
+                    host, port = base_url.removeprefix('http://').split(':')
+                    ka_conn = HTTPConnection(host, int(port), timeout=5.0)
+                    ka_conn.request(
+                        'POST',
+                        f'/api/runs/{launched_a["run_id"]}/stop',
+                        body=b'{}',
+                        headers={'Content-Type': 'application/json', 'Content-Length': '2'},
+                    )
+                    resp_stop = ka_conn.getresponse()
+                    self.assertEqual(resp_stop.status, 200)
+                    stopped = json.loads(resp_stop.read().decode('utf-8'))
                     self.assertTrue(stopped['stopped'])
                     mock_killpg.assert_called()
+
+                    ka_conn.request('GET', f'/api/runs/{launched_a["run_id"]}')
+                    resp_det = ka_conn.getresponse()
+                    self.assertEqual(resp_det.status, 200)
+                    det_stopped = json.loads(resp_det.read().decode('utf-8'))
+                    ka_conn.close()
+                    self.assertEqual(det_stopped['summary']['status'], 'stopped')
+                    self.assertFalse(det_stopped['is_live'])
+                    self.assertTrue(any('[Duck Studio] Run stopped by user.' in ln for ln in det_stopped['console_lines']))
+
+                # Crashed run without report.json + port_in_use probe detection
+                crashed_dir = runs_dir / 'crashed-run'
+                crashed_dir.mkdir(parents=True, exist_ok=True)
+                (crashed_dir / 'events.jsonl').write_text(
+                    json.dumps({'seq': 1, 'seconds': 0.1, 'type': 'phase_changed', 'data': {'phase': 'work'}}) + '\n',
+                    encoding='utf-8',
+                )
+                (crashed_dir / 'console.log').write_text(
+                    'Starting model server worker\n'
+                    'house.servers.ServerError: Server nanbeige exited with status 1 during startup\n'
+                    "0.00.086.298 E srv         start: couldn't bind HTTP server socket, hostname: 127.0.0.1, port: 8080\n",
+                    encoding='utf-8',
+                )
+                st_cr, det_cr = http_json(f'{base_url}/api/runs/crashed-run')
+                self.assertEqual(st_cr, 200)
+                self.assertEqual(det_cr['summary']['status'], 'crashed')
+                self.assertFalse(det_cr['summary']['success'])
+                self.assertFalse(det_cr['is_live'])
+                self.assertIn('Server nanbeige exited with status 1', det_cr['summary']['error'])
+                self.assertIn("couldn't bind HTTP server socket", det_cr['summary']['error'])
+
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+                    occupied.bind(('127.0.0.1', 0))
+                    occupied.listen(1)
+                    busy_port = occupied.getsockname()[1]
+                    st_srv2, srv2 = http_json(
+                        f'{base_url}/api/servers/status?pi_url=http://127.0.0.1:{busy_port}&planner_url=http://127.0.0.1:19992'
+                    )
+                    self.assertEqual(st_srv2, 200)
+                    self.assertFalse(srv2['worker']['healthy'])
+                    self.assertTrue(srv2['worker']['port_in_use'])
 
                 # Static serving + traversal block
                 with urlopen(f'{base_url}/', timeout=5.0) as r:

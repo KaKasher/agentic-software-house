@@ -33,7 +33,7 @@ npm run preview --prefix web
 ### Connected Runs Features
 
 - **Live SSE & Replay Playback:** Streams active runs via `/api/runs/<id>/stream` (`EventSource` with `Last-Event-ID` resume) or replays historical runs (including nested compare arms) with play/pause, speed controls (`1×`–`16×`), timeline scrubber, and event stepping.
-- **Run Inspector Drawer:** Inspect **Feed**, **Board** (task graph & acceptance criteria), **Usage** (per-phase & per-agent tokens), **Brains** (unified thinking, tool calls/results, assistant outputs, and lazy-loaded LLM prompts), **Files** (candidate repository browser), and **Report** (`report.json` & server console logs).
+- **Run Inspector Drawer:** Inspect **Feed** (events + highlighted `Console` logs & crash callouts), **Board** (task graph, acceptance criteria, per-phase/agent token usage breakdowns, and raw `report.json`), **Brains** (unified thinking, tool calls/results, assistant outputs, and lazy-loaded LLM prompts), **Files** (candidate repository browser), and **Memory** (team journal overview & replay).
 - **Colleague Inspector:** Switch any duck's card between **Bio** (actions, status, persona), **Brain** (interleaved timeline of that colleague's thinking, tool executions, LLM reasoning, and office messages), and **Memory** (persistent relationships, scores, recollections, and patterns from memory journals).
 - **Run Launcher & Team Editor:** Start or stop backend runs (`+ Run`) from project briefs or custom prompts, and add/edit/remove colleagues in `config/agents.json` (`Team` modal) with live roster synchronization.
 

@@ -134,6 +134,12 @@ export class TimelineBar {
     if (playback.mode === 'live') {
       this.modePillEl.classList.add('is-live');
       this.modePillEl.textContent = playback.behindLive ? 'BEHIND LIVE' : 'LIVE';
+    } else if (playback.status === 'crashed') {
+      this.modePillEl.classList.add('is-fail');
+      this.modePillEl.textContent = 'CRASHED';
+    } else if (playback.status === 'stopped' || playback.status === 'interrupted') {
+      this.modePillEl.classList.add('is-warn');
+      this.modePillEl.textContent = playback.status.toUpperCase();
     } else if (playback.success === false) {
       this.modePillEl.classList.add('is-fail');
       this.modePillEl.textContent = playback.status.toUpperCase();
@@ -144,20 +150,27 @@ export class TimelineBar {
     const roundSuffix = playback.round > 0 ? ` · R${playback.round}` : '';
     this.phaseBadgeEl.textContent = `${playback.phase}${roundSuffix}`;
 
-    this.playBtn.textContent = playback.paused ? 'Play' : 'Pause';
-    this.playBtn.classList.toggle('is-paused', playback.paused);
+    const summaryOnly = playback.mode === 'replay' && playback.totalEvents === 0;
+    const atReplayEnd = playback.mode === 'replay' && playback.totalEvents > 0 && playback.eventIndex >= playback.totalEvents;
+    this.playBtn.disabled = summaryOnly;
+    this.playBtn.textContent = summaryOnly ? 'Replay' : playback.paused ? (atReplayEnd ? 'Replay' : 'Play') : 'Pause';
+    this.playBtn.title = atReplayEnd ? 'Restart replay from 00:00' : playback.paused ? 'Play' : 'Pause';
+    this.playBtn.classList.toggle('is-paused', playback.paused && !summaryOnly);
     this.speedBtn.textContent = `${playback.speed}×`;
     this.speedBtn.classList.toggle('is-fast', playback.speed > 1);
 
     this.prevBtn.disabled = playback.totalEvents === 0 || playback.eventIndex <= 0;
     this.nextBtn.disabled = playback.totalEvents === 0 || playback.eventIndex >= playback.totalEvents;
+    this.rangeEl.disabled = summaryOnly;
 
     if (!this.isDraggingScrubber) {
-      const frac = Math.max(0, Math.min(1, playback.playheadSec / this.lastDuration));
+      const frac = summaryOnly ? 1 : Math.max(0, Math.min(1, playback.playheadSec / this.lastDuration));
       this.rangeEl.value = String(Math.round(frac * 1000));
     }
 
-    this.clockEl.textContent = `${formatTimeSec(playback.playheadSec)} / ${formatTimeSec(playback.durationSec)} (${playback.eventIndex}/${playback.totalEvents})`;
+    this.clockEl.textContent = summaryOnly
+      ? `${playback.status} (summary only)`
+      : `${formatTimeSec(playback.playheadSec)} / ${formatTimeSec(playback.durationSec)} (${playback.eventIndex}/${playback.totalEvents})`;
     this.liveJumpBtn.classList.toggle('is-hidden-el', !(playback.mode === 'live' && playback.behindLive));
     this.stopBtn.classList.toggle('is-hidden-el', !playback.isLiveManaged);
 
