@@ -34,6 +34,7 @@ export type BubbleKind =
 export type CameraPreset = 'se' | 'sw' | 'nw' | 'ne';
 export type FloorStyle = 'oak_plank' | 'stone_tile' | 'loft_slate';
 export type ScenarioPreset = 'sandbox' | 'sprint' | 'rework' | 'celebrate' | 'pond_break';
+export type StudioMode = 'sandbox' | 'runs';
 export type DuckCommand = 'auto' | 'code' | 'swim' | 'coffee' | 'kanban' | 'nap' | 'chat' | 'wave';
 
 export type AgentRole = 'worker' | 'team_lead' | 'final_reviewer';
@@ -84,6 +85,7 @@ export interface ColleagueProfile {
   model: string;
   specialties: string[];
   personaSummary: string;
+  personaPrompt?: string[];
   duckSlug: string;
   assetUrl: string;
   accessoryLabel: string;
