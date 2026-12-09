@@ -1,5 +1,3 @@
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,46 +5,7 @@ import threading
 import unittest
 
 from house.events import EventLog, normalize_usage
-from house.llm import Endpoint, LLMError, chat_json, chat_text
-from house.roster import AgentProfile, Roster, load_roster
-
-
-@contextmanager
-def mock_server(responder):
-    captured = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            length = int(self.headers.get('Content-Length', 0))
-            body = self.rfile.read(length)
-            captured.append({
-                'path': self.path,
-                'body': json.loads(body.decode('utf-8')),
-            })
-            status, payload = responder(captured[-1])
-            raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode('utf-8')
-            try:
-                self.send_response(status)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Content-Length', str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
-            except OSError:
-                pass
-
-        def log_message(self, format, *args):
-            pass
-
-    server = HTTPServer(('127.0.0.1', 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        host, port = server.server_address
-        yield f'http://{host}:{port}', captured
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+from house.roster import AgentProfile, Roster, load_roster, save_roster, validate_roster_data
 
 
 def _valid_profiles():
@@ -165,6 +124,13 @@ class RosterTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         load_roster(path)
 
+    def test_validate_and_save_roster_roundtrip(self):
+        with TemporaryDirectory() as root:
+            roster_path = Path(root) / 'agents.json'
+            validated = validate_roster_data({'profiles': _valid_profiles()})
+            save_roster(validated, roster_path)
+            self.assertEqual(len(load_roster(roster_path).profiles), 3)
+
 
 class EventLogTests(unittest.TestCase):
     def test_record_writes_jsonl_and_omits_none_fields(self):
@@ -214,7 +180,7 @@ class EventLogTests(unittest.TestCase):
             for thread in threads:
                 thread.start()
             for thread in threads:
-                thread.join()
+                thread.join(timeout=5.0)
 
             expected_seqs = list(range(1, 201))
             self.assertEqual([event['seq'] for event in log.events], expected_seqs)
@@ -283,81 +249,6 @@ class EventLogTests(unittest.TestCase):
         # Returned summary is isolated from internal state
         summary['total']['total_tokens'] = 0
         self.assertEqual(log.usage_summary()['total']['total_tokens'], 600)
-
-
-class LLMUsageAndChatTextTests(unittest.TestCase):
-    def test_chat_json_captures_usage(self):
-        usages = []
-        schema = {'type': 'object', 'properties': {'ok': {'type': 'boolean'}}, 'required': ['ok']}
-
-        def responder(_req):
-            return 200, {
-                'choices': [{'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': '{"ok": true}'}}],
-                'usage': {'prompt_tokens': 40, 'completion_tokens': 12, 'total_tokens': 52},
-            }
-
-        with mock_server(responder) as (base_url, _):
-            endpoint = Endpoint(base_url=base_url, model='local-model', timeout=5.0)
-            result = chat_json(endpoint, [{'role': 'user', 'content': 'hi'}], 'ok_schema', schema,
-                               on_usage=usages.append)
-
-        self.assertEqual(result, {'ok': True})
-        self.assertEqual(usages, [{'prompt_tokens': 40, 'completion_tokens': 12, 'total_tokens': 52}])
-
-    def test_chat_text_request_shape_max_tokens_and_usage(self):
-        usages, traces = [], []
-
-        def responder(_req):
-            return 200, {
-                'choices': [{'finish_reason': 'stop', 'message': {
-                    'role': 'assistant',
-                    'reasoning_content': 'Everything passes.',
-                    'content': '  Ready to ship. \n',
-                }}],
-                'usage': {'prompt_tokens': 30, 'completion_tokens': 8, 'total_tokens': 38},
-            }
-
-        with mock_server(responder) as (base_url, captured):
-            endpoint = Endpoint(base_url=base_url, model='local-model', max_tokens=512, timeout=5.0)
-            text = chat_text(endpoint, [{'role': 'user', 'content': 'status?'}],
-                             temperature=0.4, max_tokens=96, on_usage=usages.append,
-                             on_trace=traces.append)
-            default_max = chat_text(endpoint, [{'role': 'user', 'content': 'again?'}])
-
-        self.assertEqual(text, 'Ready to ship.')
-        self.assertEqual(default_max, 'Ready to ship.')
-        self.assertEqual(usages, [{'prompt_tokens': 30, 'completion_tokens': 8, 'total_tokens': 38}])
-        self.assertEqual(len(traces), 1)
-        self.assertEqual(traces[0]['reasoning'], 'Everything passes.')
-        self.assertEqual(traces[0]['content'], 'Ready to ship.')
-        self.assertEqual(traces[0]['finish_reason'], 'stop')
-        self.assertEqual(captured[0]['path'], '/v1/chat/completions')
-        self.assertNotIn('response_format', captured[0]['body'])
-        self.assertEqual(captured[0]['body']['max_tokens'], 96)
-        self.assertEqual(captured[0]['body']['temperature'], 0.4)
-        self.assertEqual(captured[1]['body']['max_tokens'], 512)
-
-    def test_chat_text_errors_and_ignores_non_dict_usage(self):
-        usages = []
-        payload = {
-            'choices': [{'finish_reason': 'length', 'message': {'role': 'assistant', 'content': '   '}}],
-            'usage': 'invalid',
-        }
-        err_traces = []
-        with mock_server(lambda _req: (200, payload)) as (base_url, _):
-            endpoint = Endpoint(base_url=base_url, model='m', timeout=5.0)
-            with self.assertRaises(LLMError):
-                chat_text(endpoint, [{'role': 'user', 'content': 'hi'}],
-                          on_usage=usages.append, on_trace=err_traces.append)
-        self.assertEqual(usages, [])
-        self.assertEqual(err_traces[0]['finish_reason'], 'length')
-        self.assertIn('Empty model content', err_traces[0]['error'])
-
-        with mock_server(lambda _req: (502, b'bad gateway')) as (base_url, _):
-            endpoint = Endpoint(base_url=base_url, model='m', timeout=5.0)
-            with self.assertRaises(LLMError) as ctx:
-                chat_text(endpoint, [{'role': 'user', 'content': 'hi'}])
-        self.assertIn('502', str(ctx.exception))
 
 
 if __name__ == '__main__':

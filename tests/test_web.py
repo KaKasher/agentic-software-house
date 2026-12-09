@@ -13,14 +13,13 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from house.memory import MemoryJournal
-from house.orchestrator import Task
-from house.pi import PiConfig, PiRunner
-from house.roster import DEFAULT_ROSTER, load_roster, save_roster, validate_roster_data
+from house.roster import DEFAULT_ROSTER, load_roster
 from house.web import create_server, parse_worker_step
+from tests.helpers import free_port
 
 
 @contextmanager
-def running_web_server(root: Path, *, seed_roster: bool = True):
+def running_web_server(root: Path, *, seed_roster: bool = True, repo_root: Path | None = None):
     runs_dir = root / 'runs'
     runs_dir.mkdir(parents=True, exist_ok=True)
     roster_path = root / 'config' / 'agents.json'
@@ -36,15 +35,18 @@ def running_web_server(root: Path, *, seed_roster: bool = True):
     (static_dir / 'index.html').write_text('<!doctype html><html><body>Studio</body></html>', encoding='utf-8')
     (static_dir / 'app.js').write_text('console.log("ok");', encoding='utf-8')
 
-    server = create_server(
-        host='127.0.0.1',
-        port=0,
-        runs_dir=runs_dir,
-        roster_path=roster_path,
-        memory_path=memory_path,
-        projects_dir=projects_dir,
-        static_dir=static_dir,
-    )
+    kwargs: dict = {
+        'host': '127.0.0.1',
+        'port': 0,
+        'runs_dir': runs_dir,
+        'roster_path': roster_path,
+        'memory_path': memory_path,
+        'projects_dir': projects_dir,
+        'static_dir': static_dir,
+    }
+    if repo_root is not None:
+        kwargs['repo_root'] = repo_root
+    server = create_server(**kwargs)
     thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
     thread.start()
     host, port = server.server_address[:2]
@@ -201,26 +203,7 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(reloaded.get('michal-taczka').model, 'Nanbeige4.2-3B-Q8')
                 self.assertEqual(reloaded.get('ania-nowak').name, 'Ania Nowak')
 
-                # Direct helper round-trip
-                validated = validate_roster_data({'profiles': updated})
-                save_roster(validated, roster_path)
-                self.assertEqual(len(load_roster(roster_path).profiles), 7)
-
-    def test_pi_runner_writes_meta_json_sidecar(self):
-        with TemporaryDirectory() as temp:
-            out = Path(temp) / 'run'
-            runner = PiRunner(PiConfig('http://127.0.0.1:8080/v1', 'm', 4096, 512), out)
-            with mock.patch.object(runner, '_run_worker', side_effect=OSError('mocked stop')):
-                with self.assertRaises(Exception):
-                    runner.run(Task('T1', 'Desc'), out, [], agent_id='zaneta-zaba')
-            meta_file = out / 'worker-logs' / 'worker-1.meta.json'
-            self.assertTrue(meta_file.is_file())
-            meta = json.loads(meta_file.read_text(encoding='utf-8'))
-            self.assertEqual(meta['attempt_id'], 'worker-1')
-            self.assertEqual(meta['task_id'], 'T1')
-            self.assertEqual(meta['agent_id'], 'zaneta-zaba')
-
-    def test_runs_discovery_worker_logs_llm_calls_agent_trace_and_files(self):
+    def test_runs_discovery_and_detail(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             with running_web_server(root) as (base_url, runs_dir, _roster, _mem, _static):
@@ -240,12 +223,22 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(detail_cmp['llm_calls_count'], 0)
                 self.assertEqual([f['path'] for f in detail_cmp['candidate_files']], ['src/app.py'])
 
-                # Empty llm-calls list cleanly when absent
+                st_bogus, _ = http_json(f'{base_url}/api/runs/run-alpha/bogus')
+                self.assertEqual(st_bogus, 404)
+                st_extra, _ = http_json(f'{base_url}/api/runs/run-alpha/worker-logs/worker-1/extra')
+                self.assertEqual(st_extra, 404)
+
+    def test_llm_calls_and_agent_trace(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            with running_web_server(root) as (base_url, runs_dir, _roster, _mem, _static):
+                _make_sample_run(runs_dir, 'run-alpha', include_llm=True)
+                _make_sample_run(runs_dir, 'compare-suite/with-personas', include_llm=False, git_worktree_file=True)
+
                 st_llm0, llm0 = http_json(f'{base_url}/api/runs/compare-suite%2Fwith-personas/llm-calls')
                 self.assertEqual(st_llm0, 200)
                 self.assertEqual(llm0['calls'], [])
 
-                # Run alpha LLM calls: list omits prompts, detail includes prompts
                 st_llm, llm_list = http_json(f'{base_url}/api/runs/run-alpha/llm-calls?agent_id=ewa-borsuk')
                 self.assertEqual(st_llm, 200)
                 self.assertEqual(len(llm_list['calls']), 1)
@@ -257,7 +250,18 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(st_one, 200)
                 self.assertEqual(len(llm_detail['messages']), 2)
 
-                # Worker log parsing & interpolated step timestamps
+                st_tr, trace = http_json(f'{base_url}/api/runs/run-alpha/agent-trace/zaneta-zaba')
+                self.assertEqual(st_tr, 200)
+                self.assertEqual(len(trace['attempts']), 1)
+                self.assertEqual(len(trace['attempts'][0]['steps']), 6)
+                self.assertTrue(any(ev['type'] == 'message_sent' for ev in trace['events']))
+
+    def test_worker_logs_and_step_parser(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            with running_web_server(root) as (base_url, runs_dir, _roster, _mem, _static):
+                _make_sample_run(runs_dir, 'run-alpha', include_llm=True)
+
                 st_wl, wl = http_json(f'{base_url}/api/runs/run-alpha/worker-logs/worker-1')
                 self.assertEqual(st_wl, 200)
                 self.assertEqual(wl['attempt']['agent_id'], 'zaneta-zaba')
@@ -271,14 +275,17 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(steps[4]['text'], 'Implemented hello() in src/app.py.')
                 self.assertTrue(all(2.0 <= s['seconds'] <= 6.0 for s in steps))
 
-                # Unified agent trace
-                st_tr, trace = http_json(f'{base_url}/api/runs/run-alpha/agent-trace/zaneta-zaba')
-                self.assertEqual(st_tr, 200)
-                self.assertEqual(len(trace['attempts']), 1)
-                self.assertEqual(len(trace['attempts'][0]['steps']), 6)
-                self.assertTrue(any(ev['type'] == 'message_sent' for ev in trace['events']))
+                big = parse_worker_step({'type': 'tool_execution_end', 'toolName': 'read', 'result': 'x' * 20000}, 0)
+                self.assertTrue(big['truncated'])
+                self.assertIn('...[truncated]', big['resultText'])
 
-                # Candidate file reading & path traversal protection
+    def test_candidate_files_and_path_traversal(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            with running_web_server(root) as (base_url, runs_dir, _roster, _mem, _static):
+                _make_sample_run(runs_dir, 'run-alpha', include_llm=True)
+                _make_sample_run(runs_dir, 'compare-suite/with-personas', include_llm=False, git_worktree_file=True)
+
                 st_cf, cf = http_json(f'{base_url}/api/runs/run-alpha/candidate/file?path=src/app.py')
                 self.assertEqual(st_cf, 200)
                 self.assertIn('return "hi"', cf['content'])
@@ -288,11 +295,6 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(st_git, 400)
                 st_git_file, _ = http_json(f'{base_url}/api/runs/compare-suite%2Fwith-personas/candidate/file?path=.git')
                 self.assertEqual(st_git_file, 400)
-
-                # Worker step parser truncation edge case
-                big = parse_worker_step({'type': 'tool_execution_end', 'toolName': 'read', 'result': 'x' * 20000}, 0)
-                self.assertTrue(big['truncated'])
-                self.assertIn('...[truncated]', big['resultText'])
 
     def test_memory_endpoint_and_replay_until(self):
         with TemporaryDirectory() as temp:
@@ -419,7 +421,8 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(proj['projects'][0]['id'], 'checkout')
                 self.assertEqual(proj['projects'][1]['id'], 'sample-proj')
 
-                st_srv, srv = http_json(f'{base_url}/api/servers/status?pi_url=http://127.0.0.1:19991&planner_url=http://127.0.0.1:19992')
+                p1, p2 = free_port(), free_port()
+                st_srv, srv = http_json(f'{base_url}/api/servers/status?pi_url=http://127.0.0.1:{p1}&planner_url=http://127.0.0.1:{p2}')
                 self.assertEqual(st_srv, 200)
                 self.assertFalse(srv['worker']['healthy'])
                 self.assertFalse(srv['planner']['healthy'])
@@ -522,8 +525,9 @@ class WebServerTests(unittest.TestCase):
                     occupied.bind(('127.0.0.1', 0))
                     occupied.listen(1)
                     busy_port = occupied.getsockname()[1]
+                    planner_unused = free_port()
                     st_srv2, srv2 = http_json(
-                        f'{base_url}/api/servers/status?pi_url=http://127.0.0.1:{busy_port}&planner_url=http://127.0.0.1:19992'
+                        f'{base_url}/api/servers/status?pi_url=http://127.0.0.1:{busy_port}&planner_url=http://127.0.0.1:{planner_unused}'
                     )
                     self.assertEqual(st_srv2, 200)
                     self.assertFalse(srv2['worker']['healthy'])
@@ -539,6 +543,124 @@ class WebServerTests(unittest.TestCase):
                 r_bad = conn.getresponse()
                 self.assertEqual(r_bad.status, 403)
                 conn.close()
+
+    def test_start_run_invalid_payload_does_not_create_managed_dir(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            with running_web_server(root) as (base_url, runs_dir, _roster, _mem, _static):
+                st_pi, err_pi = http_json(f'{base_url}/api/runs', method='POST', payload={
+                    'backend': 'pi',
+                    'run_name': 'bad-pi',
+                    'pi_url': 'not-a-valid-url',
+                })
+                self.assertEqual(st_pi, 400)
+                self.assertIn('error', err_pi)
+
+                st_live, err_live = http_json(f'{base_url}/api/runs', method='POST', payload={
+                    'backend': 'live',
+                    'run_name': 'bad-live',
+                    'workers': 0,
+                })
+                self.assertEqual(st_live, 400)
+                self.assertIn('workers', err_live['error'])
+
+                managed_dir = runs_dir / '.managed'
+                self.assertEqual(list(managed_dir.iterdir()) if managed_dir.exists() else [], [])
+
+    def test_memory_journal_traversal_and_fallback_assets_security(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fallback_assets = root / 'web' / 'assets'
+            fallback_assets.mkdir(parents=True)
+            (fallback_assets / 'duck_voxels.json').write_text('{"voxels": []}', encoding='utf-8')
+            (fallback_assets / 'builder.mjs').write_text('console.log("authoring script");', encoding='utf-8')
+
+            with running_web_server(root, repo_root=root) as (base_url, *_):
+                st_rel, _ = http_json(f'{base_url}/api/memory?journal=../../etc/passwd')
+                self.assertEqual(st_rel, 400)
+                st_abs, _ = http_json(f'{base_url}/api/memory?journal=/etc/passwd')
+                self.assertEqual(st_abs, 400)
+
+                with urlopen(f'{base_url}/assets/duck_voxels.json', timeout=5.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(json.loads(resp.read().decode('utf-8')), {'voxels': []})
+
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(f'{base_url}/assets/builder.mjs', timeout=5.0)
+                ctx.exception.close()
+                self.assertEqual(ctx.exception.code, 404)
+
+    def test_sse_composite_cursor_preserves_worker_counts_across_reconnect(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            with running_web_server(root) as (base_url, runs_dir, _roster, _mem, _static):
+                run_dir = runs_dir / 'sse-cursor-test'
+                (run_dir / 'worker-logs').mkdir(parents=True, exist_ok=True)
+                (run_dir / 'events.jsonl').write_text(
+                    '\n'.join([
+                        json.dumps({'seq': 1, 'seconds': 0.1, 'type': 'phase_changed', 'data': {'phase': 'work'}}),
+                        json.dumps({'seq': 2, 'seconds': 1.0, 'type': 'run_finished',
+                                    'data': {'status': 'accepted', 'success': True, 'rounds': 1}}),
+                    ]) + '\n',
+                    encoding='utf-8',
+                )
+                (run_dir / 'worker-logs' / 'worker-1.meta.json').write_text(
+                    json.dumps({'attempt_id': 'worker-1', 'task_id': 'T1', 'agent_id': 'michal-taczka'}),
+                    encoding='utf-8',
+                )
+                (run_dir / 'worker-logs' / 'worker-1.ndjson').write_text(
+                    '\n'.join([
+                        json.dumps({'type': 'message_end', 'turn': 1, 'stop_reason': 'stop', 'content': [{'type': 'text', 'text': 'W1'}]}),
+                        json.dumps({'type': 'result', 'success': True, 'turns': 1}),
+                    ]) + '\n',
+                    encoding='utf-8',
+                )
+                (run_dir / 'worker-logs' / 'worker-2.meta.json').write_text(
+                    json.dumps({'attempt_id': 'worker-2', 'task_id': 'T2', 'agent_id': 'zaneta-zaba'}),
+                    encoding='utf-8',
+                )
+                (run_dir / 'worker-logs' / 'worker-2.ndjson').write_text(
+                    json.dumps({'type': 'message_end', 'turn': 1, 'stop_reason': 'stop', 'content': [{'type': 'text', 'text': 'W2'}]}) + '\n',
+                    encoding='utf-8',
+                )
+                (run_dir / 'report.json').write_text(
+                    json.dumps({'success': True, 'status': 'accepted', 'rounds': 1, 'backend': 'live'}),
+                    encoding='utf-8',
+                )
+
+                host, port = base_url.removeprefix('http://').split(':')
+                conn = HTTPConnection(host, int(port), timeout=5.0)
+                conn.request('GET', '/api/runs/sse-cursor-test/stream', headers={
+                    'Last-Event-ID': 'ev=1|llm=0|con=0|w=worker-1:2',
+                })
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 200)
+
+                frames: list[tuple[str, str | None, dict]] = []
+                cur_event = 'message'
+                cur_id: str | None = None
+                while True:
+                    raw = resp.readline()
+                    if not raw:
+                        break
+                    line = raw.decode('utf-8').rstrip('\r\n')
+                    if line.startswith('id:'):
+                        cur_id = line.split(':', 1)[1].strip()
+                    elif line.startswith('event:'):
+                        cur_event = line.split(':', 1)[1].strip()
+                    elif line.startswith('data:'):
+                        frames.append((cur_event, cur_id, json.loads(line.split(':', 1)[1].strip())))
+                        if cur_event == 'run_complete':
+                            break
+                conn.close()
+
+                worker_attempts = [p['attempt_id'] for ev, _, p in frames if ev == 'worker_step']
+                self.assertEqual(worker_attempts, ['worker-2'])
+                house_seqs = [p['seq'] for ev, _, p in frames if ev == 'house_event']
+                self.assertEqual(house_seqs, [2])
+                ids = [fid for _, fid, _ in frames if fid]
+                self.assertTrue(any('w=worker-1:2,worker-2:1' in fid for fid in ids), ids)
+                self.assertTrue(all('worker-1:2' in fid for fid in ids if 'w=' in fid), ids)
 
 
 if __name__ == '__main__':

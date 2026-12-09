@@ -150,7 +150,7 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertEqual(result['usage'], {'prompt_tokens': 400, 'completion_tokens': 60, 'total_tokens': 460})
             finally:
                 server.shutdown()
-                thread.join()
+                thread.join(timeout=5.0)
 
     def test_session_persistence_and_resumption_across_worktrees(self):
         with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
@@ -230,7 +230,7 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertEqual(result2['usage'], {'prompt_tokens': 200, 'completion_tokens': 30, 'total_tokens': 230})
             finally:
                 server.shutdown()
-                thread.join()
+                thread.join(timeout=5.0)
 
     def test_loop_redirect_and_handoff_before_max_turns(self):
         with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
@@ -275,7 +275,7 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertEqual(result['usage'], {'prompt_tokens': 500, 'completion_tokens': 75, 'total_tokens': 575})
             finally:
                 server.shutdown()
-                thread.join()
+                thread.join(timeout=5.0)
 
     def test_office_tools_send_and_read_messages(self):
         with (
@@ -369,8 +369,8 @@ class PiWorkerHTTPTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 office.shutdown()
-                server_thread.join()
-                office_thread.join()
+                server_thread.join(timeout=5.0)
+                office_thread.join(timeout=5.0)
 
     def test_run_command_executes_in_worktree_times_out_and_respects_allow_exec(self):
         with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
@@ -465,7 +465,7 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertIn('exec_timeout_ms', json.loads(bad_timeout.stdout.splitlines()[-1])['error'])
             finally:
                 server.shutdown()
-                thread.join()
+                thread.join(timeout=5.0)
 
     def test_bwrap_isolation_brief_and_stuck_detection(self):
         with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
@@ -557,4 +557,4 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertIn('4 consecutive turns without editing any files', stall_events[-1]['handoff'])
             finally:
                 server.shutdown()
-                thread.join()
+                thread.join(timeout=5.0)

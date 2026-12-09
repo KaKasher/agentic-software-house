@@ -20,6 +20,7 @@ from house.servers import (
     nanbeige_spec,
     pick_available_loopback_port,
 )
+from tests.helpers import free_port as _free_port
 
 
 FAKE_SERVER = dedent('''\
@@ -95,12 +96,6 @@ FAKE_SERVER = dedent('''\
     print(f'server {name} listening on {port}', flush=True)
     server.serve_forever()
 ''')
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(('127.0.0.1', 0))
-        return sock.getsockname()[1]
 
 
 def _pid_alive(pid: int) -> bool:

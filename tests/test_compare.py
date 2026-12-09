@@ -10,7 +10,12 @@ import unittest
 from unittest.mock import patch
 
 from house.compare import compare_runs, format_summary, main as compare_main, summarize_report
-from tests.test_live_pipeline import _chat_reply, _text_reply, _write_fake_node, mock_llm_server
+from tests.helpers import (
+    chat_reply as _chat_reply,
+    mock_json_server as mock_llm_server,
+    text_reply as _text_reply,
+    write_fake_node as _write_fake_node,
+)
 
 FAKE_NODE_COMPARE = dedent('''\
     import json

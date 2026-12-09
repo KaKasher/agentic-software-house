@@ -32,8 +32,8 @@ def _snapshot(journal: MemoryJournal) -> dict:
             )
             for k, rel in journal.relationships.items()
         },
-        'observed': {obs: [e.id for e in journal.observed_events(obs)] for obs in sorted(journal._observed)},
-        'unprocessed': {obs: [e.id for e in journal.unprocessed_events(obs)] for obs in sorted(journal._observed)},
+        'observed': {obs: [e.id for e in journal.observed_events(obs)] for obs in sorted(journal.observers())},
+        'unprocessed': {obs: [e.id for e in journal.unprocessed_events(obs)] for obs in sorted(journal.observers())},
     }
 
 

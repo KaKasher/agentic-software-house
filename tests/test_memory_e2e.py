@@ -18,15 +18,14 @@ from house.memory import DEFAULT_MEMORY_PATH, MemoryJournal
 from house.orchestrator import run_project
 from house.servers import ServerManager, ServerSpec
 from house.workspace import Workspace
-from tests.test_live_pipeline import (
-    _chat_reply,
-    _free_port,
-    _text_reply,
-    _write_fake_node,
-    mock_llm_server,
+from tests.helpers import (
+    ROOT,
+    chat_reply as _chat_reply,
+    free_port as _free_port,
+    mock_json_server as mock_llm_server,
+    text_reply as _text_reply,
+    write_fake_node as _write_fake_node,
 )
-
-ROOT = Path(__file__).resolve().parents[1]
 
 FAKE_NODE_MEMORY = dedent('''\
     import json

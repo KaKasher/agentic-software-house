@@ -10,9 +10,7 @@ from unittest.mock import patch
 
 from house.orchestrator import Task
 from house.pi import PiCheckout, PiConfig, PiRunner
-
-
-ROOT = Path(__file__).resolve().parents[1]
+from tests.helpers import ROOT, write_fake_node
 
 FAKE_NODE = dedent('''\
     import json
@@ -77,9 +75,7 @@ FAKE_NODE = dedent('''\
 
 class PiCheckoutTests(unittest.TestCase):
     def run_checkout(self, root, mode='checkout', timeout='5', rounds='3'):
-        fake_node = root / 'node'
-        fake_node.write_text(f'#!{sys.executable}\n{FAKE_NODE}', encoding='utf-8')
-        fake_node.chmod(0o755)
+        write_fake_node(root, FAKE_NODE)
         requests = root / 'requests.ndjson'
         output = root / 'run'
         proc = subprocess.run(
@@ -201,9 +197,7 @@ class PiCheckoutTests(unittest.TestCase):
     def test_pi_runner_options_and_no_resume(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            fake_node = root / 'node'
-            fake_node.write_text(f'#!{sys.executable}\n{FAKE_NODE}', encoding='utf-8')
-            fake_node.chmod(0o755)
+            write_fake_node(root, FAKE_NODE)
             requests = root / 'requests.ndjson'
             worktree = root / 'worker-1'
             worktree.mkdir()
@@ -236,9 +230,7 @@ class PiCheckoutTests(unittest.TestCase):
     def test_pi_runner_forwards_exec_options_and_uses_unique_attempt_ids(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            fake_node = root / 'node'
-            fake_node.write_text(f'#!{sys.executable}\n{FAKE_NODE}', encoding='utf-8')
-            fake_node.chmod(0o755)
+            write_fake_node(root, FAKE_NODE)
             requests = root / 'requests.ndjson'
             worktree = root / 'pricing'
             worktree.mkdir()
@@ -268,9 +260,7 @@ class PiCheckoutTests(unittest.TestCase):
     def test_pi_runner_forwards_office_options_and_records_usage(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            fake_node = root / 'node'
-            fake_node.write_text(f'#!{sys.executable}\n{FAKE_NODE}', encoding='utf-8')
-            fake_node.chmod(0o755)
+            write_fake_node(root, FAKE_NODE)
             requests = root / 'requests.ndjson'
             worktree = root / 'worker-1'
             worktree.mkdir()
@@ -296,9 +286,7 @@ class PiCheckoutTests(unittest.TestCase):
     def test_pi_runner_forwards_brief_and_drops_oversized_session(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            fake_node = root / 'node'
-            fake_node.write_text(f'#!{sys.executable}\n{FAKE_NODE}', encoding='utf-8')
-            fake_node.chmod(0o755)
+            write_fake_node(root, FAKE_NODE)
             requests = root / 'requests.ndjson'
             worktree = root / 'pricing'
             worktree.mkdir()
@@ -315,6 +303,20 @@ class PiCheckoutTests(unittest.TestCase):
             self.assertEqual(call['brief'], 'Full brief text')
             self.assertIsNotNone(attempt.session_file)
             self.assertNotIn('pricing', runner.sessions)
+
+    def test_pi_runner_writes_meta_json_sidecar(self):
+        with TemporaryDirectory() as temp:
+            out = Path(temp) / 'run'
+            runner = PiRunner(PiConfig('http://127.0.0.1:8080/v1', 'm', 4096, 512), out)
+            with patch.object(runner, '_run_worker', side_effect=OSError('mocked stop')):
+                with self.assertRaises(Exception):
+                    runner.run(Task('T1', 'Desc'), out, [], agent_id='zaneta-zaba')
+            meta_file = out / 'worker-logs' / 'worker-1.meta.json'
+            self.assertTrue(meta_file.is_file())
+            meta = json.loads(meta_file.read_text(encoding='utf-8'))
+            self.assertEqual(meta['attempt_id'], 'worker-1')
+            self.assertEqual(meta['task_id'], 'T1')
+            self.assertEqual(meta['agent_id'], 'zaneta-zaba')
 
 
 if __name__ == '__main__':

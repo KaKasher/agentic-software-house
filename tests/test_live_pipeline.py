@@ -1,10 +1,8 @@
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -20,87 +18,14 @@ from house.memory import MemoryJournal
 from house.orchestrator import Finding, Result, Task, run_project
 from house.servers import ServerManager, ServerSpec
 from house.workspace import GitConflict, Workspace
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def _chat_reply(obj: dict, usage: dict | None = None, reasoning: str | None = None) -> dict:
-    message = {'role': 'assistant', 'content': json.dumps(obj)}
-    if reasoning is not None:
-        message['reasoning_content'] = reasoning
-    payload = {
-        'choices': [{
-            'finish_reason': 'stop',
-            'message': message,
-        }],
-    }
-    if usage is not None:
-        payload['usage'] = usage
-    return payload
-
-
-def _text_reply(text: str, usage: dict | None = None, reasoning: str | None = None) -> dict:
-    message = {'role': 'assistant', 'content': text}
-    if reasoning is not None:
-        message['reasoning_content'] = reasoning
-    payload = {
-        'choices': [{
-            'finish_reason': 'stop',
-            'message': message,
-        }],
-    }
-    if usage is not None:
-        payload['usage'] = usage
-    return payload
-
-
-@contextmanager
-def mock_llm_server(handler_fn):
-    captured = []
-    lock = threading.Lock()
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            length = int(self.headers.get('Content-Length', 0))
-            body = json.loads(self.rfile.read(length).decode('utf-8'))
-            schema_name = body.get('response_format', {}).get('json_schema', {}).get('name')
-            with lock:
-                index = len(captured)
-                req = {'index': index, 'path': self.path, 'schema': schema_name, 'body': body}
-                captured.append(req)
-                status, payload = handler_fn(req)
-            raw = json.dumps(payload).encode('utf-8')
-            self.send_response(status)
-            self.send_header('Content-Type', 'application/json')
-            self.send_header('Content-Length', str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def log_message(self, _format, *args):
-            pass
-
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f'http://127.0.0.1:{server.server_port}', captured
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
-def _write_fake_node(directory: Path, body: str) -> Path:
-    node = directory / 'node'
-    node.write_text(f'#!{sys.executable}\n{body}', encoding='utf-8')
-    node.chmod(0o755)
-    return node
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(('127.0.0.1', 0))
-        return sock.getsockname()[1]
+from tests.helpers import (
+    ROOT,
+    chat_reply as _chat_reply,
+    free_port as _free_port,
+    mock_json_server as mock_llm_server,
+    text_reply as _text_reply,
+    write_fake_node as _write_fake_node,
+)
 
 
 FAKE_NODE_E2E = dedent('''\
