@@ -456,8 +456,8 @@ class WebServerTests(unittest.TestCase):
                 fake_proc.poll.side_effect = lambda: 0 if gate.is_set() else None
                 fake_proc.wait.side_effect = lambda timeout=None: (gate.wait(timeout=timeout or 2.0), 0)[1]
 
-                with mock.patch('house.web.subprocess.Popen', return_value=fake_proc), \
-                     mock.patch('house.web.os.killpg', side_effect=lambda _pid, _sig: gate.set()) as mock_killpg:
+                with mock.patch('house.web.manager.subprocess.Popen', return_value=fake_proc), \
+                     mock.patch('house.runtime.os.killpg', side_effect=lambda _pid, _sig: gate.set()) as mock_killpg:
                     st_a, launched_a = http_json(f'{base_url}/api/runs', method='POST', payload={
                         'backend': 'scripted', 'run_name': 'active-run',
                     })
