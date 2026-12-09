@@ -1,5 +1,6 @@
 import type { RunPlaybackState, TimelineMarker } from '../types/backend';
-import { formatTimeSec } from './brainRenderer';
+import { formatTimeSec } from '../utils/format';
+import { el } from './dom';
 
 export interface TimelineBarCallbacks {
   onTogglePause: () => void;
@@ -8,17 +9,6 @@ export interface TimelineBarCallbacks {
   onSeekSeconds: (sec: number) => void;
   onJumpToLive: () => void;
   onStopRun: () => void;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
 }
 
 export class TimelineBar {

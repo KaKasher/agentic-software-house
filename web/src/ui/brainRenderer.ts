@@ -1,19 +1,9 @@
 import type { BrainEntry, MemoryAgentSnapshot, MemoryResponse } from '../types/backend';
 import type { ColleagueProfile } from '../types/studio';
 import { formatTimeSec } from '../utils/format';
+import { createAgentChip, createUsageStatBox, el } from './dom';
 
 export { formatTimeSec };
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 export function formatTokens(n: number | undefined | null): string {
   if (!n || n <= 0) return '0';
@@ -150,7 +140,7 @@ function formatJsonPretty(val: unknown): string {
 }
 
 export interface BrainCardOptions {
-  rosterById: Map<string, ColleagueProfile>;
+  rosterById: ReadonlyMap<string, ColleagueProfile>;
   expandThinking?: boolean;
   onSelectAgent?: (agentId: string) => void;
   onLoadPrompt?: (seq: number) => Promise<Array<{ role: string; content: string }> | null>;
@@ -167,15 +157,9 @@ export function createBrainEntryCard(entry: BrainEntry, opts: BrainCardOptions):
   const left = el('div', 'studio-card-title');
 
   if (agent) {
-    const btn = el('button', 'agent-chip-btn');
-    btn.type = 'button';
-    const sw = el('span', 'roster-swatch');
-    sw.style.background = agent.accentHex;
-    btn.append(sw, el('span', undefined, agent.shortName));
-    if (opts.onSelectAgent) {
-      btn.addEventListener('click', () => opts.onSelectAgent?.(agent.id));
-    }
-    left.append(btn);
+    left.append(
+      createAgentChip(agent, agent.shortName, opts.onSelectAgent ? () => opts.onSelectAgent?.(agent.id) : undefined)
+    );
   } else if (entry.agentId) {
     left.append(el('span', 'mono-badge', entry.agentId));
   }
@@ -347,7 +331,7 @@ function createScoreMeter(label: string, score: number): HTMLElement {
 export function renderAgentMemorySection(
   observerId: string,
   snap: MemoryAgentSnapshot | undefined,
-  rosterById: Map<string, ColleagueProfile>,
+  rosterById: ReadonlyMap<string, ColleagueProfile>,
   onSelectAgent?: (agentId: string) => void
 ): HTMLElement {
   const wrap = el('div', 'inspector-tab-pane');
@@ -373,13 +357,9 @@ export function renderAgentMemorySection(
     const head = el('div', 'studio-card-head');
     const title = el('div', 'studio-card-title');
     if (cw) {
-      const btn = el('button', 'agent-chip-btn');
-      btn.type = 'button';
-      const sw = el('span', 'roster-swatch');
-      sw.style.background = cw.accentHex;
-      btn.append(sw, el('span', undefined, `→ ${cw.name}`));
-      if (onSelectAgent) btn.addEventListener('click', () => onSelectAgent(cw.id));
-      title.append(btn);
+      title.append(
+        createAgentChip(cw, `→ ${cw.name}`, onSelectAgent ? () => onSelectAgent(cw.id) : undefined)
+      );
     } else {
       title.append(el('span', undefined, `→ ${rel.coworker}`));
     }
@@ -425,7 +405,7 @@ export function renderAgentMemorySection(
 
 export function renderTeamMemoryOverview(
   memory: MemoryResponse | null,
-  rosterById: Map<string, ColleagueProfile>,
+  rosterById: ReadonlyMap<string, ColleagueProfile>,
   onSelectAgent?: (agentId: string) => void
 ): HTMLElement {
   const wrap = el('div', 'inspector-tab-pane');
@@ -436,9 +416,9 @@ export function renderTeamMemoryOverview(
 
   const stats = el('div', 'usage-grid');
   stats.append(
-    makeStat('Events', String(memory.stats.events)),
-    makeStat('Relations', String(memory.stats.relationships)),
-    makeStat('Open / OK', `${memory.stats.open} / ${memory.stats.resolved}`)
+    createUsageStatBox('Events', String(memory.stats.events)),
+    createUsageStatBox('Relations', String(memory.stats.relationships)),
+    createUsageStatBox('Open / OK', `${memory.stats.open} / ${memory.stats.resolved}`)
   );
   wrap.append(stats);
 
@@ -460,10 +440,4 @@ export function renderTeamMemoryOverview(
     wrap.append(det);
   }
   return wrap;
-}
-
-function makeStat(label: string, value: string): HTMLElement {
-  const box = el('div', 'usage-stat');
-  box.append(el('span', 'usage-stat-label', label), el('span', 'usage-stat-val', value));
-  return box;
 }

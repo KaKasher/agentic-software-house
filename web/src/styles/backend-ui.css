@@ -929,34 +929,29 @@
   cursor: pointer;
 }
 
-.error-banner {
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 2px solid var(--crimson);
-  background: var(--crimson-soft);
-  color: var(--ink);
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
-.success-banner {
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 2px solid var(--mint);
-  background: var(--mint-soft);
-  color: var(--ink);
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
+.error-banner,
+.success-banner,
 .warn-banner {
   padding: 7px 10px;
   border-radius: 8px;
-  border: 2px solid var(--ink);
-  background: var(--gold-soft);
   color: var(--ink);
   font-size: 11.5px;
   font-weight: 700;
+}
+
+.error-banner {
+  border: 2px solid var(--crimson);
+  background: var(--crimson-soft);
+}
+
+.success-banner {
+  border: 2px solid var(--mint);
+  background: var(--mint-soft);
+}
+
+.warn-banner {
+  border: 2px solid var(--ink);
+  background: var(--gold-soft);
 }
 
 .run-outcome-banner {
