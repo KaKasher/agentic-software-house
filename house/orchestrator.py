@@ -68,8 +68,9 @@ def validate_and_order_tasks(
             raise ValueError(f'invalid context size for {task.id}')
         by_id[task.id] = task
     for task in task_list:
-        if any(dep not in by_id for dep in task.depends_on):
-            raise ValueError(f'unknown dependency for {task.id}')
+        for dep in task.depends_on:
+            if dep not in by_id:
+                raise ValueError(f'task {task.id!r} depends on unknown task {dep!r}')
 
     order: list[str] = []
     remaining = set(by_id)
