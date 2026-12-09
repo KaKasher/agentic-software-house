@@ -1,6 +1,6 @@
 # Local model experiments
 
-These are notes from separate experiments on the local RTX 3090. The checkout CLI supports scripted workers and live Pi workers using a llama.cpp server. Live Inkling 2 Mini planning and review and GPU handoff are future work. See the [architecture](architecture.md) and [run instructions](../README.md#run-live-workers-with-pi).
+These are notes from separate benchmark experiments on the local RTX 3090 that informed the model defaults in the simulator. Both live Inkling 2 Mini planning/review and single-GPU `llama-server` handoff (`--manage-servers`) are now implemented in `--backend live`. See the [architecture](architecture.md) and [run instructions](../README.md#run-live-workers-with-pi).
 
 ## What we tried
 
@@ -52,7 +52,7 @@ From the repository root, stop Nanbeige and let CUDA memory release before start
 bash models/inkling/serve.sh
 ```
 
-The local launcher `models/inkling/serve.sh` uses the Inkling-capable llama.cpp build under `.tools/llama-unsloth-b12588/`. It serves `inkling-2-mini` at `http://127.0.0.1:8082`, with one 32K slot, an FP16 KV cache, and the downloaded DSpark draft model. Set `INKLING_DSPARK=0` before the command to try the base checkpoint alone. The launcher and weights are machine-local. The checkout planner and reviewer are scripted.
+The local launcher `models/inkling/serve.sh` uses the Inkling-capable llama.cpp build under `.tools/llama-unsloth-b12588/`. It serves `inkling-2-mini` at `http://127.0.0.1:8082`, with one 32K slot, an FP16 KV cache, and the downloaded DSpark draft model. Set `INKLING_DSPARK=0` before the command to try the base checkpoint alone. The launcher and weights are machine-local. (Under `--backend pi`, the checkout planner and reviewer remain scripted.)
 
 ### LFM2.5 comparison server
 
@@ -65,4 +65,4 @@ An optional LFM2.5 comparison server, matching the 32K timing setup:
   -fa on -ctk f16 -ctv f16 --fit off --reasoning-budget 768
 ```
 
-The local benchmark script `models/lfm25/run-benchmark.py` contains the prompts, sampling settings and timing procedure. It starts servers and appends to existing raw results, so preserve or copy those files before rerunning it. These server examples reproduce standalone experiments. The current CLI does not launch model servers.
+The local benchmark script `models/lfm25/run-benchmark.py` contains the prompts, sampling settings and timing procedure. It starts servers and appends to existing raw results, so preserve or copy those files before rerunning it. These server examples reproduce standalone experiments; for integrated end-to-end server management, use `python3 -m house --backend live --manage-servers`.

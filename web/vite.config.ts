@@ -15,15 +15,10 @@ function voxelAssetsPlugin(): Plugin {
   function serveAsset(reqUrl: string | undefined, res: import('node:http').ServerResponse, next: () => void) {
     if (!reqUrl || !reqUrl.startsWith('/assets/')) return next();
     const rel = decodeURIComponent(reqUrl.slice('/assets/'.length).split('?')[0]);
+    if (!rel.endsWith('_voxels.json')) return next();
     const fullPath = path.resolve(ASSETS_DIR, rel);
     if (!fullPath.startsWith(ASSETS_DIR + path.sep) || !fs.existsSync(fullPath)) return next();
-    const ext = path.extname(fullPath).toLowerCase();
-    const mime =
-      ext === '.json' ? 'application/json; charset=utf-8' :
-      ext === '.png' ? 'image/png' :
-      ext === '.html' ? 'text/html; charset=utf-8' :
-      'application/octet-stream';
-    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
     fs.createReadStream(fullPath).pipe(res);
   }
@@ -33,7 +28,6 @@ function voxelAssetsPlugin(): Plugin {
       const src = path.join(srcDir, entry.name);
       const dst = path.join(dstDir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name === 'previews' || entry.name === 'refs' || entry.name === 'scripts' || entry.name === 'shared') continue;
         copyVoxelFiles(src, dst);
       } else if (entry.name.endsWith('_voxels.json')) {
         fs.mkdirSync(dstDir, { recursive: true });

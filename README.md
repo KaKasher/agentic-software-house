@@ -89,12 +89,14 @@ For hot-reloading UI development alongside the backend, run `python3 -m house.we
 
 ## Where things live
 
-- `house/` contains the orchestrator, Git worktree handling, CLI, worker backends, and the HTTP/SSE web server (`house/web.py`).
+- `house/` contains the orchestrator, Git worktree handling, CLI, worker backends, memory journal, and the HTTP/SSE web backend (`house/web/`).
+- `config/` contains the colleague roster (`config/agents.json`).
+- `projects/` contains runnable project brief templates for `--backend live` and the Web Studio launcher.
 - `harness/pi/` contains the Pi worker and its optional Node.js dependencies.
-- `web/` contains the interactive isometric Duck Studio frontend (Sandbox + connected Runs mode).
+- `web/` contains the interactive isometric Duck Studio frontend (`web/src/`), runtime voxel JSONs (`web/assets/`), and voxel asset generators (`web/tools/voxels/`).
 - `examples/checkout/` contains the seed project and acceptance tests.
-- `tests/` checks the orchestration, Git behavior, live worker integration, and web API/SSE endpoints.
-- `docs/` contains the [architecture and roadmap](docs/architecture.md) and [model experiments](docs/model-experiments.md).
+- `tests/` checks the orchestration, Git behavior, live worker integration, memory journal, and web API/SSE endpoints.
+- `docs/` contains the [architecture](docs/architecture.md) and [model experiments](docs/model-experiments.md).
 - `models/` and `.tools/` contain local weights, benchmark outputs, and runtimes when present.
 
 ## Verify

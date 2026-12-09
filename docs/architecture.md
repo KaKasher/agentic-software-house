@@ -28,27 +28,27 @@ Git handles merges. For a textual conflict, the workspace can call an optional r
 
 Scripted runs simulate a 256K budget across up to four equal-size slots. Live sessions use the worker limit and per-slot context size configured in the CLI. Provision that capacity on the model server before running the CLI. The run report records the outcome, and each live attempt has a transcript with model and tool events.
 
-## Model integration roadmap
+## Model integration architecture
 
 | Phase | Model or tool | Job |
 |---|---|---|
 | Plan | Inkling 2 Mini | Turn an arbitrary brief and repo context into tasks with explicit dependencies and interfaces. |
 | Schedule | Python | Validate the plan, choose ready batches, own worktrees, route rework, and record outcomes. |
-| Implement | Nanbeige4.2-3B and Pi | Run independent coding sessions against one loaded worker checkpoint. The checkout demo uses this path today. |
-| Integrate | Git and test runner | Assemble commits and run the acceptance checks. Use a separate Inkling session for cross-task conflicts if a model is needed. |
+| Implement | Nanbeige4.2-3B and Pi | Run independent coding sessions against one loaded worker checkpoint. |
+| Integrate | Git and test runner | Assemble commits and run the acceptance checks, using Inkling for cross-task conflicts when needed. |
 | Review | Small-model peers and Inkling 2 Mini | Let peers review each other's contributions and have Inkling check the merged diff and test evidence. Approval applies to the tested commit. |
 
-Basal used to pick specialist roles for the text-only prototype. Inkling can do the task split and assignment together, so the new runtime has no Basal dependency. MiniCPM5-2B was the old text worker default.
+Basal used to pick specialist roles for the text-only prototype. Inkling handles task splitting and assignment together, so the runtime has no Basal dependency. MiniCPM5-2B was the old text worker default.
 
 On the 3090, `--manage-servers` automates the **Inkling planning → Nanbeige work and peer review → Inkling final review** handoff via `house/servers.py`: keeping the worker slot layout warm across rework rounds and stopping one `llama-server` cleanly before loading the next. See the [model notes](model-experiments.md).
 
-## Office simulation roadmap
+## Office simulation design
 
-1. **Give the team a roster.** The [baseline profiles](../config/agents.json) define four workers, a team lead, and a final reviewer. Use their stable IDs when assigning work, creating sessions, and recording events. Let the user edit names, personalities, and model choices.
-2. **Let colleagues talk during work.** Give them ways to ask about interfaces, request help or a second opinion, offer a quick look at another task, or just chat. When a colleague is waiting on a dependency, they could review available work or start an informal conversation. Record these actions so a run can show how the team actually spent its time.
-3. **Add peer review.** Have colleagues review diffs from tasks they depend on or work alongside. Small-model peers review a specific diff and leave attributable comments. The larger Inkling reviewer also evaluates the candidate with the test evidence and makes the final review decision. Route actionable findings back to the relevant task.
-4. **Make runs observable and comparable.** Extend the run logs with agents, assignments, chat, tool calls, reviews, timing, token use, and commit IDs. Use the same briefs, hardware, model settings, and acceptance checks for paired runs with and without personalities. Compare acceptance rate, elapsed time, token use, rework, and how often peer feedback changed the result.
-5. **Build a web app that shows the office at work.** Show who's active, waiting, chatting, helping, or reviewing. Use the recorded events to replay a run and connect office activity to tasks, commits, tests, and review decisions.
+1. **Team roster (`config/agents.json`).** The [baseline profiles](../config/agents.json) define four workers, a team lead, and a final reviewer. The pipeline uses their stable IDs when assigning work, creating sessions, and recording events, and the Duck Studio UI lets the user edit names, specialties, and personas.
+2. **In-run office chat (`house/office.py`).** Colleagues use `send_message` and `read_messages` to ask about interfaces, request help or a second opinion, and keep waiting teammates responsive via idle auto-replies while recording every message to `events.jsonl`.
+3. **Peer & final review.** Colleagues peer-review diffs (with optional 2-turn peer debate), and the larger Inkling reviewer evaluates the candidate against acceptance test evidence and makes the final review decision, routing actionable findings back to the relevant task.
+4. **Observable & comparable runs (`house/compare.py`).** Run logs record agents, assignments, chat, tool calls, reviews, timing, token use, and commit IDs. Paired evaluations run identical briefs, settings, and checks with and without personas to compare acceptance rate, elapsed time, token use, rework, and peer-review influence.
+5. **Duck Studio Web UI (`web/` & `house/web/`).** Displays the team at work in an isometric pixel-art studio loft, streams live runs over SSE, replays historical runs, inspects thinking/tool/LLM traces, browses candidate files and memory journals, launches/stops runs, and edits `config/agents.json`.
 
 ## Persistent memory
 

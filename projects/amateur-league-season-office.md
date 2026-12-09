@@ -1,3 +1,5 @@
+# Amateur league season office
+
 Create a season management application for our amateur volleyball league. Club captains manage rosters, officials submit match results and supporters follow published fixtures and standings.
 
 League staff set divisions, venues and a double round-robin season. A team must play every other team in its division once at home and once away. An odd-sized division gives one team a bye each round. Staff can reschedule a fixture while preserving its identity and must resolve clashes involving a team or court before publishing.

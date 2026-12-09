@@ -1,3 +1,5 @@
+# Museum object loans
+
 Create a collections loan application for a small museum that lends objects to regional exhibitions. Registrars need a reliable calendar of commitments, conservators need condition records, and borrowers need a view of their own requests.
 
 Allow borrowers to request several catalogue objects for one exhibition, including transit dates and venue details. Registrars can approve individual objects, ask for changes or decline with a reason. An approved commitment occupies every calendar day from planned dispatch through expected return. Adjacent loans sharing a return and dispatch date require different dates before approval. A late return must flag any subsequent affected commitments.

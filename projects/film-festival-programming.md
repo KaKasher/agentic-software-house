@@ -1,3 +1,5 @@
+# Film festival programming
+
 Create a film festival programming application that takes our festival from submissions through jury decisions to a public screening schedule. Filmmakers, reviewers, programmers and visitors each need a different view.
 
 Filmmakers submit a screener link, runtime, language, captions and premiere requirements before the published deadline. Reviewers declare conflicts before scoring. Exclude conflicted and withdrawn scores from the average, and present entries with fewer than three valid reviews as awaiting review. Programmers record the final selection and rationale separately from the jury score.

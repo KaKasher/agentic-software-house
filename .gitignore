@@ -1,5 +1,8 @@
 __pycache__/
 *.py[cod]
+*.mp4
+*.egg-info/
+.pytest_cache/
 .venv/
 .ipynb_checkpoints/
 /.env
@@ -12,3 +15,4 @@ runs/
 /harness/pi/node_modules/
 /web/node_modules/
 /web/dist/
+/web/.asset-previews/

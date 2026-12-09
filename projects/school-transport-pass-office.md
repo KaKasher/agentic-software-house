@@ -1,3 +1,5 @@
+# School transport pass office
+
 Create a school transport pass application for a district that assigns students to morning and afternoon bus services. Families need to request travel for the term and dispatchers need an accurate daily boarding list.
 
 Let guardians submit applications for students linked to their account, selecting a stop and days of travel in each direction. Dispatchers maintain routes, stop order, vehicle capacity and service calendars. Check capacity on every segment between boarding and alighting. When a student gets off at a stop, another can use that place from the same stop onward.

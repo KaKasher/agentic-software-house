@@ -1,3 +1,5 @@
+# Holiday cottage booking office
+
 Create a booking and housekeeping application for our cooperative of holiday cottage owners. Guests book a specific cottage, owners block dates for personal use, and cleaners work from a shared departure list.
 
 Guests should be able to search by party size, dates and accessibility features, see a nightly price breakdown and request a booking. Charge the rate applicable to each occupied night and add the cleaning fee once per stay. Preserve the quoted amount when future rates change. Confirming a request must recheck availability and reserve every night together. An owner block competes for the same nights as a guest stay.

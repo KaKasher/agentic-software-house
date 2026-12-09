@@ -1,3 +1,5 @@
+# Theatre ticket office
+
 Create a ticketing application for a community theatre with two auditoriums. Patrons should be able to pick seats for a specific performance, reserve them online and pay at the box office on arrival.
 
 Let staff configure seating plans, price bands, concessions, accessible seats and companion positions. Publishing a performance freezes its seating plan. The box office may close a damaged seat and must see any booking requiring relocation. A customer selecting several seats gets a single ten-minute hold on the entire selection. If one seat is unavailable, return the customer to the seat map with all available alternatives visible.

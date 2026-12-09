@@ -96,20 +96,24 @@ web/
 │   └── styles/
 │       ├── studio.css          # Cozy parchment & #151220 ink theme, responsive mobile sheet
 │       └── backend-ui.css      # Connected Runs mode panels, Brain cards, modals & timeline bar
-└── assets/
-    ├── gallery.html            # Single-page preview switcher for all 21 standalone viewers
-    ├── shared/                 # Shared voxel engine, palette, base duck rig & CDP verifier
-    ├── ducks/                  # Bare base duck + 6 bespoke colleague duck variants
-    ├── furniture/              # CRT workstation, desk & chair, Kanban, GPU rack, coffee, Monstera
-    └── environment/            # Pond kit (dock, foliage, bench) + oak/rug/water/curb/wall tiles
+├── assets/                     # Runtime-only compiled *_voxels.json payloads served at /assets/...
+│   ├── ducks/                  # Base duck + 6 colleague variants (duck_voxels.json)
+│   ├── furniture/              # CRT workstation, desk & chair, Kanban, GPU rack, coffee, Monstera
+│   └── environment/            # Pond kit (dock, foliage, bench) + oak/rug/water/curb/wall tiles
+└── tools/
+    └── voxels/                 # Offline voxel authoring scripts, shared rig & CDP verifier
+        ├── shared/             # Shared voxel engine, palette, base duck rig & viewer template
+        ├── ducks/              # Per-colleague build.mjs + accessory scripts & lineup sheet renderer
+        ├── furniture/          # Furniture & prop build.mjs generators
+        └── environment/        # Floor/wall/pond kit build.mjs generators
 ```
 
-## Standalone Asset Gallery & Rebuilding Voxels
+## Rebuilding Voxels & Generating Previews
 
-Open `web/assets/gallery.html` in a browser to cycle through all 21 standalone voxel asset viewers, or rebuild an individual duck from the repository root:
+Regenerate any duck or prop payload (`web/assets/.../*_voxels.json`) and its gitignored preview HTML/PNG sheets (`web/.asset-previews/...`) from the repository root:
 
 ```sh
-node web/assets/ducks/base/scripts/build.mjs
-node web/assets/ducks/red-cap/scripts/build_duck.mjs
-node web/assets/shared/verify_viewer.mjs web/assets/ducks/base
+node web/tools/voxels/ducks/base/build.mjs
+node web/tools/voxels/ducks/red-cap/build.mjs
+node web/tools/voxels/shared/verify_viewer.mjs web/assets/ducks/base
 ```

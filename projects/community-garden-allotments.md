@@ -1,3 +1,5 @@
+# Community garden allotments
+
 Create an allotment management application for our community garden trust. Residents currently apply on paper, and volunteers struggle to explain why someone received an offer or which plots will be free next season.
 
 Give residents an application form, garden preferences and a page showing offers and deadlines. Each household may hold one plot across the trust. For a newly available plot, filter the waiting list by garden preference and accessibility requirements, then offer it to the earliest eligible applicant. Use application number to resolve identical submission times. Staff must record a reason when they override this order.

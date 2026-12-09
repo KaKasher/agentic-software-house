@@ -1,3 +1,5 @@
+# Apartment maintenance desk
+
 Create a maintenance desk application for our housing cooperative. Residents need to report faults and arrange access, and the facilities team needs to coordinate work across buildings, flats and shared spaces.
 
 Residents can submit photos, identify the location, describe the fault and give dated entry permission. Staff can link several reports about a shared fault to one work order. Each resident should receive updates on their own report without seeing neighbours’ names, photos or access notes. Contractors see only work assigned to them and the current permission for the relevant visit.

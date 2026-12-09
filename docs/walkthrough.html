@@ -29,11 +29,11 @@ details{border:1px solid var(--line);border-radius:9px;background:var(--white);p
 </div></header>
 <div class="hero"><div class="wrap">
   <div>
-    <div class="eyebrow">Code walkthrough · The checkout demo</div>
+    <div class="eyebrow">Code walkthrough · Scripted checkout core (<code>--backend scripted</code>)</div>
     <h1>From a small brief to one tested commit</h1>
-    <p>Two workers build pieces of a checkout in parallel. A third uses their code to format a receipt. Follow the run from the Python entry point to the final Git commit, then see what changes when a test fails.</p>
+    <p>Two workers build pieces of a checkout in parallel. A third uses their code to format a receipt. Follow the core orchestrator from the Python entry point to the final Git commit, then see what changes when a test fails or when running the full live LLM pipeline.</p>
   </div>
-  <aside><strong>What you need</strong><p>Python 3.11+ and Git for the scripted runs in this walkthrough. The same checkout can also run with <a href="../README.md#run-live-workers-with-pi">live Pi workers</a>.</p></aside>
+  <aside><strong>What you need</strong><p>Python 3.11+ and Git for the scripted runs in this walkthrough. The same orchestrator also powers <a href="../README.md#run-live-workers-with-pi">live Pi workers</a> and the <a href="../README.md#run-arbitrary-projects-with-the-full-live-pipeline">full live LLM pipeline</a>.</p></aside>
 </div></div>
 
 <main class="wrap">
@@ -55,13 +55,14 @@ Total: $0.00</code></pre>
     <div class="card">
       <h3>Find the files the run created</h3>
       <pre><code>runs/first-checkout/
-├── repo/        seed repository and Git objects
-├── worker-1/    pricing attempt
-├── worker-2/    formatting attempt
-├── worker-3/    receipt attempt
-├── candidate/   merged checkout
-└── report.json  result, timing, and events</code></pre>
-      <p><code>candidate/</code> contains the deliverable. Each numbered worktree is a snapshot of one attempt. The seed files under <code>examples/</code> stay untouched.</p>
+├── repo/                  seed repository and Git objects
+├── worktrees/
+│   ├── pricing/           pricing task worktree
+│   ├── display/           formatting task worktree
+│   └── receipt/           receipt task worktree
+├── candidate/             merged checkout
+└── report.json            result, timing, and events</code></pre>
+      <p><code>candidate/</code> contains the deliverable. Each directory under <code>worktrees/</code> is a persistent Git worktree for that task. The seed files under <code>examples/</code> stay untouched.</p>
     </div>
   </div>
   <div class="card top-gap">
@@ -76,7 +77,7 @@ result = run_project(BRIEF, CheckoutDemo(args.rework), workspace,
 
 <section id="plan" aria-labelledby="plan-title">
   <div class="eyebrow">02 / Follow the code</div><h2 id="plan-title">How the brief becomes three tasks</h2>
-  <p class="intro">The demo brief asks for a tiny checkout that charges a fee on nonempty orders and formats a receipt. <code>CheckoutDemo.plan()</code> returns a fixed plan for that fixture. The planned live version will ask Inkling 2 Mini to turn new briefs into tasks.</p>
+  <p class="intro">The demo brief asks for a tiny checkout that charges a fee on nonempty orders and formats a receipt. <code>CheckoutDemo.plan()</code> returns a fixed plan for that fixture, while <code>--backend live</code> asks Inkling 2 Mini to turn arbitrary briefs into a task DAG.</p>
   <div class="card">
     <div class="tasks" aria-label="Pricing and formatting are independent tasks. Receipt starts after both finish.">
       <div class="task"><strong>pricing</strong><small>Implement total(prices) in pricing.py</small></div>
@@ -93,8 +94,9 @@ class Task:
     id: str
     description: str
     depends_on: tuple[str, ...] = ()
-    context_k: int = 64</code></pre>
-      <p><code>id</code> is the handle used in dependencies and feedback. <code>context_k</code> is the minimum planned context, in thousands of tokens. The demo leaves all three at the default, 64K.</p>
+    context_k: int = 64
+    owner: str | None = None</code></pre>
+      <p><code>id</code> is the handle used in dependencies and feedback, and <code>owner</code> optionally assigns a colleague from the roster. <code>context_k</code> sets the scripted 256K pool budget (live mode packs ready tasks per server slot).</p>
       <p class="source"><a href="../house/orchestrator.py">Open Task and Finding in house/orchestrator.py</a></p>
     </div>
     <div class="card">
@@ -153,14 +155,13 @@ for task_id in batch:
     <div class="card">
       <h3>Prepare the task worktree</h3>
       <pre><code>def start_task(self, task_id, dependency_commits, resolve=None):
-    self._counter += 1
-    path = self.output / f'worker-{self._counter}'
-    self._new_worktree(path)
+    path = self.worktree_path(task_id)
+    self._reset_worktree(path, reset_branch=not path.exists())
     for owner, commit in dependency_commits:
         self._merge(path, owner, commit, resolve)
     self._tasks[task_id] = path
     return path</code></pre>
-      <p><code>Workspace</code> copied the seed into a new Git repository at startup. Pricing and formatting each start from the seed. The receipt worktree starts from the same seed, then gets the two prerequisite commits before its worker runs.</p>
+      <p><code>Workspace</code> copied the seed into a new Git repository at startup. Pricing and formatting each start from the seed. The receipt worktree starts from the same seed, then merges the two prerequisite commits before its worker runs.</p>
       <p class="source"><a href="../house/workspace.py">Open Git operations in house/workspace.py</a></p>
     </div>
     <div class="card">
@@ -180,7 +181,7 @@ if not findings:
   </div>
   <div class="card top-gap">
     <h3>What happens if Git finds a conflict?</h3>
-    <p>Git reports the conflicting paths. The workspace can hand them to an optional resolver. If the resolver is absent or can’t resolve the conflict, Git aborts that merge and the orchestrator sends the incoming task’s owner a finding with the paths and a short diff. A later round can retry with a revised commit. The checkout demo leaves the resolver disconnected. A future model adapter could ask Inkling 2 Mini to resolve conflicts that span tasks.</p>
+    <p>Git reports the conflicting paths. The workspace can hand them to an optional resolver. If the resolver is absent or can’t resolve the conflict, Git aborts that merge and the orchestrator sends the incoming task’s owner a finding with the paths and a short diff. A later round can retry with a revised commit. The scripted demo leaves the resolver disconnected, while <code>--backend live</code> uses Inkling 2 Mini to resolve cross-task merge conflicts.</p>
   </div>
 </section>
 
@@ -284,17 +285,17 @@ Report: runs/limited/report.json</code></pre></details>
 </section>
 
 <section id="next" aria-labelledby="next-title">
-  <div class="eyebrow">06 / Where this is going</div><h2 id="next-title">Live workers and future roles</h2>
-  <p class="intro">With <code>--backend pi</code>, the worker adapter gives a model file tools in its assigned worktree. The orchestrator owns scheduling, commits, and acceptance. See the <a href="../README.md#run-live-workers-with-pi">setup and run instructions</a>.</p>
-  <div class="table-scroll" tabindex="0" role="region" aria-label="Scripted and planned implementations">
+  <div class="eyebrow">06 / Full pipeline</div><h2 id="next-title">From scripted checkout to live backends</h2>
+  <p class="intro">With <code>--backend pi</code>, the worker adapter gives a model file tools in its assigned worktree. With <code>--backend live</code>, the full team pipeline plans, chats, peer-reviews, tests, and final-reviews any brief. See the <a href="../README.md#run-arbitrary-projects-with-the-full-live-pipeline">live pipeline instructions</a>.</p>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Scripted checkout vs live backend implementations">
     <table>
-      <thead><tr><th scope="col">Job</th><th scope="col">Running today</th><th scope="col">Planned</th></tr></thead>
+      <thead><tr><th scope="col">Job</th><th scope="col">Scripted / Pi checkout</th><th scope="col">Live backend (<code>--backend live</code>)</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Plan</th><td><code>plan(brief)</code> returns the fixed checkout tasks.</td><td>Inkling 2 Mini proposes a task list and dependencies for a new brief.</td></tr>
-        <tr><th scope="row">Work</th><td><code>work(task, path, feedback)</code> uses scripted edits or a Pi session backed by llama.cpp.</td><td>Assign tasks to colleagues with their own names, models, and personalities.</td></tr>
-        <tr><th scope="row">Integrate</th><td>Git merges commits. The test command checks the candidate.</td><td>Keep Git and tests. Use Inkling 2 Mini for cross-task conflicts when needed.</td></tr>
-        <tr><th scope="row">Review</th><td><code>review(brief, path)</code> checks one design condition after tests pass.</td><td>Small-model peers review each other's work. Inkling 2 Mini reviews the merged diff and test evidence.</td></tr>
-        <tr><th scope="row">Schedule</th><td>Python validates dependencies, batches ready tasks, and directs retries.</td><td>Keep that logic and add lifecycle control for worker and reviewer servers on the 3090.</td></tr>
+        <tr><th scope="row">Plan</th><td><code>plan(brief)</code> returns the fixed checkout tasks.</td><td>Inkling 2 Mini decomposes any brief into a validated task DAG with owners.</td></tr>
+        <tr><th scope="row">Work</th><td>Scripted edits or a Pi session backed by llama.cpp.</td><td>Colleagues from <code>config/agents.json</code> work in persistent worktrees with personas, office chat, and loop steering.</td></tr>
+        <tr><th scope="row">Integrate</th><td>Git merges commits. Acceptance command checks the candidate.</td><td>Git merges commits, Inkling 2 Mini resolves conflicts lazily, and external check commands verify with failure attribution.</td></tr>
+        <tr><th scope="row">Review</th><td><code>review(brief, path)</code> checks one condition after tests pass.</td><td>Small-model peers peer-review task diffs (with debate), and Inkling 2 Mini checks the merged diff and test evidence.</td></tr>
+        <tr><th scope="row">Schedule</th><td>Python validates dependencies, batches ready tasks, and directs retries.</td><td>Same orchestrator with optional single-GPU <code>llama-server</code> lifecycle handoff (<code>--manage-servers</code>) and Duck Studio web UI.</td></tr>
       </tbody>
     </table>
   </div>
