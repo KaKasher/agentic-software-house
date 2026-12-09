@@ -187,13 +187,6 @@ export interface WorkerLogResponse {
   steps: WorkerStep[];
 }
 
-export interface AgentTraceResponse {
-  agent_id: string;
-  attempts: Array<RunAttempt & { steps: WorkerStep[] }>;
-  llm_calls: LlmCallRecord[];
-  events: HouseEvent[];
-}
-
 export interface CandidateFileEntry {
   path: string;
   size: number;

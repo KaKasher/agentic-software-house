@@ -94,17 +94,16 @@ function normalizeAsciiUpper(text: string): string {
     .toUpperCase();
 }
 
-let activePxScale = 1;
-
 function setPx(
   img: Uint8ClampedArray,
   W: number,
   H: number,
   x: number,
   y: number,
-  rgb: RGB
+  rgb: RGB,
+  pxScale = 1
 ): void {
-  const s = activePxScale;
+  const s = pxScale;
   if (s === 1) {
     if (x < 0 || x >= W || y < 0 || y >= H) return;
     const p = (y * W + x) * 4;
@@ -140,9 +139,10 @@ function fillRect(
   y0: number,
   w: number,
   h: number,
-  rgb: RGB
+  rgb: RGB,
+  pxScale = 1
 ): void {
-  const s = activePxScale;
+  const s = pxScale;
   const px0 = x0 * s;
   const py0 = y0 * s;
   const pw = w * s;
@@ -170,13 +170,14 @@ function drawPattern(
   x0: number,
   y0: number,
   rows: readonly string[],
-  rgb: RGB
+  rgb: RGB,
+  pxScale = 1
 ): void {
   for (let r = 0; r < rows.length; r++) {
     const line = rows[r];
     for (let c = 0; c < line.length; c++) {
       if (line.charCodeAt(c) === 49) {
-        setPx(img, W, H, x0 + c, y0 + r, rgb);
+        setPx(img, W, H, x0 + c, y0 + r, rgb, pxScale);
       }
     }
   }
@@ -200,7 +201,8 @@ export function drawPixelText1x(
   text: string,
   x0: number,
   y0: number,
-  rgb: RGB
+  rgb: RGB,
+  pxScale = 1
 ): void {
   const norm = normalizeAsciiUpper(text);
   let x = x0;
@@ -210,7 +212,7 @@ export function drawPixelText1x(
       const row = glyph[r];
       for (let c = 0; c < 3; c++) {
         if (row.charCodeAt(c) === 49) {
-          setPx(imgBytes, W, H, x + c, y0 + r, rgb);
+          setPx(imgBytes, W, H, x + c, y0 + r, rgb, pxScale);
         }
       }
     }
@@ -241,7 +243,8 @@ function drawBubbleBox(
   fill: RGB,
   topHi: RGB | null,
   botShade: RGB | null,
-  tailStyle: 'pointer' | 'cloud'
+  tailStyle: 'pointer' | 'cloud',
+  pxScale: number
 ): { left: number; top: number; innerLeft: number; innerTop: number } {
   const boxW = innerW + 2;
   const boxH = innerH + 2;
@@ -253,36 +256,36 @@ function drawBubbleBox(
   const innerTop = top + 1;
 
   // Fill interior
-  fillRect(img, W, H, innerLeft, innerTop, innerW, innerH, fill);
+  fillRect(img, W, H, innerLeft, innerTop, innerW, innerH, fill, pxScale);
   if (topHi) {
-    fillRect(img, W, H, innerLeft, innerTop, innerW, 1, topHi);
+    fillRect(img, W, H, innerLeft, innerTop, innerW, 1, topHi, pxScale);
   }
   if (botShade) {
-    fillRect(img, W, H, innerLeft, innerTop + innerH - 1, innerW, 1, botShade);
+    fillRect(img, W, H, innerLeft, innerTop + innerH - 1, innerW, 1, botShade, pxScale);
   }
 
   // 1px dark plum rounded border (clipped 1px corners)
-  fillRect(img, W, H, left + 1, top, boxW - 2, 1, INK);
-  fillRect(img, W, H, left + 1, boxBottom, boxW - 2, 1, INK);
-  fillRect(img, W, H, left, top + 1, 1, boxH - 2, INK);
-  fillRect(img, W, H, right, top + 1, 1, boxH - 2, INK);
+  fillRect(img, W, H, left + 1, top, boxW - 2, 1, INK, pxScale);
+  fillRect(img, W, H, left + 1, boxBottom, boxW - 2, 1, INK, pxScale);
+  fillRect(img, W, H, left, top + 1, 1, boxH - 2, INK, pxScale);
+  fillRect(img, W, H, right, top + 1, 1, boxH - 2, INK, pxScale);
 
   if (tailStyle === 'pointer') {
     // Open 1px notch on bottom border and draw crisp 2px pointer tail
     const tailFill = botShade ?? fill;
-    setPx(img, W, H, cx, boxBottom, tailFill);
-    setPx(img, W, H, cx - 1, boxBottom + 1, INK);
-    setPx(img, W, H, cx, boxBottom + 1, tailFill);
-    setPx(img, W, H, cx + 1, boxBottom + 1, INK);
-    setPx(img, W, H, cx, tailTipY, INK);
+    setPx(img, W, H, cx, boxBottom, tailFill, pxScale);
+    setPx(img, W, H, cx - 1, boxBottom + 1, INK, pxScale);
+    setPx(img, W, H, cx, boxBottom + 1, tailFill, pxScale);
+    setPx(img, W, H, cx + 1, boxBottom + 1, INK, pxScale);
+    setPx(img, W, H, cx, tailTipY, INK, pxScale);
   } else {
     // Cloud thought dots below bubble
-    setPx(img, W, H, cx - 1, boxBottom + 1, IVORY);
-    setPx(img, W, H, cx, boxBottom + 1, INK);
-    setPx(img, W, H, cx - 2, boxBottom + 1, INK);
-    setPx(img, W, H, cx - 1, boxBottom + 2, INK);
-    setPx(img, W, H, cx + 1, tailTipY, IVORY);
-    setPx(img, W, H, cx + 2, tailTipY, INK);
+    setPx(img, W, H, cx - 1, boxBottom + 1, IVORY, pxScale);
+    setPx(img, W, H, cx, boxBottom + 1, INK, pxScale);
+    setPx(img, W, H, cx - 2, boxBottom + 1, INK, pxScale);
+    setPx(img, W, H, cx - 1, boxBottom + 2, INK, pxScale);
+    setPx(img, W, H, cx + 1, tailTipY, IVORY, pxScale);
+    setPx(img, W, H, cx + 2, tailTipY, INK, pxScale);
   }
 
   return { left, top, innerLeft, innerTop };
@@ -296,7 +299,8 @@ function drawBubble1x(
   tailTipY: number,
   kind: BubbleKind,
   timeSec: number,
-  seed: number
+  seed: number,
+  pxScale: number
 ): number {
   const bob = ((Math.floor(timeSec * 2.4 + seed * 0.37) & 1) === 1 ? -1 : 0);
   const tipY = tailTipY + bob;
@@ -307,37 +311,37 @@ function drawBubble1x(
 
     case 'think': {
       const { top, innerLeft, innerTop } = drawBubbleBox(
-        img, W, H, cx, tipY, 15, 9, IVORY, null, IVORY_SHADE, 'cloud'
+        img, W, H, cx, tipY, 15, 9, IVORY, null, IVORY_SHADE, 'cloud', pxScale
       );
       // Soft cloud top puff bumps
-      setPx(img, W, H, innerLeft + 3, top - 1, INK);
-      setPx(img, W, H, innerLeft + 4, top - 1, INK);
-      setPx(img, W, H, innerLeft + 3, top, IVORY);
-      setPx(img, W, H, innerLeft + 4, top, IVORY);
-      setPx(img, W, H, innerLeft + 10, top - 1, INK);
-      setPx(img, W, H, innerLeft + 11, top - 1, INK);
-      setPx(img, W, H, innerLeft + 10, top, IVORY);
-      setPx(img, W, H, innerLeft + 11, top, IVORY);
+      setPx(img, W, H, innerLeft + 3, top - 1, INK, pxScale);
+      setPx(img, W, H, innerLeft + 4, top - 1, INK, pxScale);
+      setPx(img, W, H, innerLeft + 3, top, IVORY, pxScale);
+      setPx(img, W, H, innerLeft + 4, top, IVORY, pxScale);
+      setPx(img, W, H, innerLeft + 10, top - 1, INK, pxScale);
+      setPx(img, W, H, innerLeft + 11, top - 1, INK, pxScale);
+      setPx(img, W, H, innerLeft + 10, top, IVORY, pxScale);
+      setPx(img, W, H, innerLeft + 11, top, IVORY, pxScale);
 
       const phase = Math.floor(timeSec * 4.0 + seed) % 4;
       for (let i = 0; i < 3; i++) {
         const active = phase === i;
         const dx = innerLeft + 2 + i * 4;
         const dy = innerTop + 4 + (active ? -2 : 0);
-        fillRect(img, W, H, dx, dy, 2, 2, active ? PLUM_TEXT : SLATE_DOT);
+        fillRect(img, W, H, dx, dy, 2, 2, active ? PLUM_TEXT : SLATE_DOT, pxScale);
       }
       return top - 1;
     }
 
     case 'code': {
       const { top, innerLeft, innerTop } = drawBubbleBox(
-        img, W, H, cx, tipY, 17, 11, TERM_BG, null, null, 'pointer'
+        img, W, H, cx, tipY, 17, 11, TERM_BG, null, null, 'pointer', pxScale
       );
       // Mini terminal window top bezel + 3 status LEDs
-      fillRect(img, W, H, innerLeft, innerTop, 17, 2, TERM_BEZEL);
-      setPx(img, W, H, innerLeft + 1, innerTop, CRIMSON_HI);
-      setPx(img, W, H, innerLeft + 3, innerTop, GOLD);
-      setPx(img, W, H, innerLeft + 5, innerTop, TERM_MINT);
+      fillRect(img, W, H, innerLeft, innerTop, 17, 2, TERM_BEZEL, pxScale);
+      setPx(img, W, H, innerLeft + 1, innerTop, CRIMSON_HI, pxScale);
+      setPx(img, W, H, innerLeft + 3, innerTop, GOLD, pxScale);
+      setPx(img, W, H, innerLeft + 5, innerTop, TERM_MINT, pxScale);
 
       // Animated mint code lines + blinking cursor
       const step = Math.floor(timeSec * 5.0 + seed) % 6;
@@ -346,26 +350,26 @@ function drawBubble1x(
       const line3Len = 2 + ((step + 1) % 3) * 2;
 
       // Prompt glyph '>' + code bar row 1
-      setPx(img, W, H, innerLeft + 1, innerTop + 3, TERM_CYAN);
-      setPx(img, W, H, innerLeft + 2, innerTop + 4, TERM_CYAN);
-      setPx(img, W, H, innerLeft + 1, innerTop + 5, TERM_CYAN);
-      fillRect(img, W, H, innerLeft + 4, innerTop + 4, line1Len, 1, TERM_MINT);
+      setPx(img, W, H, innerLeft + 1, innerTop + 3, TERM_CYAN, pxScale);
+      setPx(img, W, H, innerLeft + 2, innerTop + 4, TERM_CYAN, pxScale);
+      setPx(img, W, H, innerLeft + 1, innerTop + 5, TERM_CYAN, pxScale);
+      fillRect(img, W, H, innerLeft + 4, innerTop + 4, line1Len, 1, TERM_MINT, pxScale);
 
       // Code bar row 2
-      fillRect(img, W, H, innerLeft + 3, innerTop + 6, line2Len, 1, TERM_DIM);
-      fillRect(img, W, H, innerLeft + 3 + line2Len + 1, innerTop + 6, 2, 1, TERM_MINT);
+      fillRect(img, W, H, innerLeft + 3, innerTop + 6, line2Len, 1, TERM_DIM, pxScale);
+      fillRect(img, W, H, innerLeft + 3 + line2Len + 1, innerTop + 6, 2, 1, TERM_MINT, pxScale);
 
       // Code bar row 3 + blinking cursor
-      fillRect(img, W, H, innerLeft + 3, innerTop + 8, line3Len, 1, TERM_MINT);
+      fillRect(img, W, H, innerLeft + 3, innerTop + 8, line3Len, 1, TERM_MINT, pxScale);
       if ((Math.floor(timeSec * 6.0) & 1) === 0) {
-        fillRect(img, W, H, innerLeft + 4 + line3Len, innerTop + 8, 2, 1, TERM_CURSOR);
+        fillRect(img, W, H, innerLeft + 4 + line3Len, innerTop + 8, 2, 1, TERM_CURSOR, pxScale);
       }
       return top;
     }
 
     case 'talk': {
       const { top, innerLeft, innerTop } = drawBubbleBox(
-        img, W, H, cx, tipY, 17, 9, SPEECH_BG, null, SPEECH_SHADE, 'pointer'
+        img, W, H, cx, tipY, 17, 9, SPEECH_BG, null, SPEECH_SHADE, 'pointer', pxScale
       );
       const step = Math.floor(timeSec * 4.5 + seed) % 4;
       const a = 4 + (step % 3);
@@ -374,13 +378,13 @@ function drawBubble1x(
       const d = 4 + ((step + 2) % 3);
 
       // Row 1 chatter bars
-      fillRect(img, W, H, innerLeft + 2, innerTop + 2, a, 1, PLUM_TEXT);
-      fillRect(img, W, H, innerLeft + 3 + a, innerTop + 2, b, 1, AMBER);
+      fillRect(img, W, H, innerLeft + 2, innerTop + 2, a, 1, PLUM_TEXT, pxScale);
+      fillRect(img, W, H, innerLeft + 3 + a, innerTop + 2, b, 1, AMBER, pxScale);
       // Row 2 chatter bars
-      fillRect(img, W, H, innerLeft + 2, innerTop + 4, c, 1, PLUM_TEXT);
-      fillRect(img, W, H, innerLeft + 3 + c, innerTop + 4, d, 1, PLUM_TEXT);
+      fillRect(img, W, H, innerLeft + 2, innerTop + 4, c, 1, PLUM_TEXT, pxScale);
+      fillRect(img, W, H, innerLeft + 3 + c, innerTop + 4, d, 1, PLUM_TEXT, pxScale);
       // Row 3 animated tail bar
-      fillRect(img, W, H, innerLeft + 2, innerTop + 6, 3 + (step % 4), 1, SLATE_DOT);
+      fillRect(img, W, H, innerLeft + 2, innerTop + 6, 3 + (step % 4), 1, SLATE_DOT, pxScale);
       return top;
     }
 
@@ -398,7 +402,8 @@ function drawBubble1x(
         CRIMSON,
         flash ? AMBER : CRIMSON_HI,
         CRIMSON_DARK,
-        'pointer'
+        'pointer',
+        pxScale
       );
       // Sharp crimson/gold "#!%" alert glyphs centered inside 17x9 (width 11)
       drawPixelText1x(
@@ -408,7 +413,8 @@ function drawBubble1x(
         '#!%',
         innerLeft + 3,
         innerTop + 2,
-        flash ? WHITE : GOLD_HI
+        flash ? WHITE : GOLD_HI,
+        pxScale
       );
       return top;
     }
@@ -420,8 +426,8 @@ function drawBubble1x(
 
       const zSmallY = Math.round(tailTipY - 1 - cycle1 * 0.85);
       const zSmallX = cx + 2 + Math.round(Math.sin(timeSec * 2.2 + seed) * 1.4);
-      drawPattern(img, W, H, zSmallX + 1, zSmallY - 1, ['111', '010', '111'], INK);
-      drawPattern(img, W, H, zSmallX, zSmallY - 2, ['111', '010', '111'], SLEEP_AQUA);
+      drawPattern(img, W, H, zSmallX + 1, zSmallY - 1, ['111', '010', '111'], INK, pxScale);
+      drawPattern(img, W, H, zSmallX, zSmallY - 2, ['111', '010', '111'], SLEEP_AQUA, pxScale);
 
       const zBigY = Math.round(tailTipY - 6 - cycle2 * 0.9);
       const zBigX = cx - 4 + Math.round(Math.cos(timeSec * 2.0 + seed) * 1.6);
@@ -432,7 +438,8 @@ function drawBubble1x(
         zBigX + 1,
         zBigY - 3,
         ['1111', '0010', '0100', '1000', '1111'],
-        INK
+        INK,
+        pxScale
       );
       drawPattern(
         img,
@@ -441,7 +448,8 @@ function drawBubble1x(
         zBigX,
         zBigY - 4,
         ['1111', '0010', '0100', '1000', '1111'],
-        IVORY
+        IVORY,
+        pxScale
       );
 
       return Math.min(zSmallY - 2, zBigY - 4);
@@ -449,7 +457,7 @@ function drawBubble1x(
 
     case 'coffee': {
       const { top, innerLeft, innerTop } = drawBubbleBox(
-        img, W, H, cx, tipY, 15, 11, IVORY, null, IVORY_SHADE, 'pointer'
+        img, W, H, cx, tipY, 15, 11, IVORY, null, IVORY_SHADE, 'pointer', pxScale
       );
       const cupX = innerLeft + 4;
       const cupY = innerTop + 5;
@@ -458,31 +466,31 @@ function drawBubble1x(
       const steamPhase = Math.floor(timeSec * 3.6 + seed) % 3;
       const sx1 = cupX + 1 + (steamPhase === 1 ? 1 : 0);
       const sy1 = cupY - 2 - (steamPhase % 2);
-      setPx(img, W, H, sx1, sy1, STEAM_WARM);
-      setPx(img, W, H, sx1, sy1 - 1, STEAM_SOFT);
+      setPx(img, W, H, sx1, sy1, STEAM_WARM, pxScale);
+      setPx(img, W, H, sx1, sy1 - 1, STEAM_SOFT, pxScale);
       const sx2 = cupX + 3 - (steamPhase === 2 ? 1 : 0);
       const sy2 = cupY - 3 + (steamPhase === 0 ? 1 : 0);
-      setPx(img, W, H, sx2, sy2, STEAM_WARM);
+      setPx(img, W, H, sx2, sy2, STEAM_WARM, pxScale);
 
       // Porcelain espresso cup + dark outline + espresso crema + handle
-      fillRect(img, W, H, cupX, cupY, 5, 4, WHITE);
-      fillRect(img, W, H, cupX, cupY, 5, 1, ESPRESSO);
-      fillRect(img, W, H, cupX, cupY + 3, 5, 1, CUP_SHADE);
+      fillRect(img, W, H, cupX, cupY, 5, 4, WHITE, pxScale);
+      fillRect(img, W, H, cupX, cupY, 5, 1, ESPRESSO, pxScale);
+      fillRect(img, W, H, cupX, cupY + 3, 5, 1, CUP_SHADE, pxScale);
       // Cup border sides & bottom
-      fillRect(img, W, H, cupX - 1, cupY, 1, 4, INK);
-      fillRect(img, W, H, cupX + 5, cupY, 1, 4, INK);
-      fillRect(img, W, H, cupX, cupY + 4, 5, 1, INK);
+      fillRect(img, W, H, cupX - 1, cupY, 1, 4, INK, pxScale);
+      fillRect(img, W, H, cupX + 5, cupY, 1, 4, INK, pxScale);
+      fillRect(img, W, H, cupX, cupY + 4, 5, 1, INK, pxScale);
       // Little right handle
-      setPx(img, W, H, cupX + 6, cupY + 1, INK);
-      setPx(img, W, H, cupX + 6, cupY + 2, INK);
+      setPx(img, W, H, cupX + 6, cupY + 1, INK, pxScale);
+      setPx(img, W, H, cupX + 6, cupY + 2, INK, pxScale);
       // Saucer underneath
-      fillRect(img, W, H, cupX - 1, cupY + 5, 7, 1, SAUCER);
+      fillRect(img, W, H, cupX - 1, cupY + 5, 7, 1, SAUCER, pxScale);
       return top;
     }
 
     case 'pass': {
       const { top, innerLeft, innerTop } = drawBubbleBox(
-        img, W, H, cx, tipY, 13, 11, EMERALD, EMERALD_HI, EMERALD_DARK, 'pointer'
+        img, W, H, cx, tipY, 13, 11, EMERALD, EMERALD_HI, EMERALD_DARK, 'pointer', pxScale
       );
       // Crisp pixel checkmark
       drawPattern(
@@ -499,14 +507,15 @@ function drawBubble1x(
           '0110000',
           '0010000',
         ],
-        WHITE
+        WHITE,
+        pxScale
       );
       return top;
     }
 
     case 'fail': {
       const { top, innerLeft, innerTop } = drawBubbleBox(
-        img, W, H, cx, tipY, 13, 11, CRIMSON, CRIMSON_HI, CRIMSON_DARK, 'pointer'
+        img, W, H, cx, tipY, 13, 11, CRIMSON, CRIMSON_HI, CRIMSON_DARK, 'pointer', pxScale
       );
       // Crisp pixel cross 'X'
       drawPattern(
@@ -523,7 +532,8 @@ function drawBubble1x(
           '0110110',
           '1100011',
         ],
-        WHITE
+        WHITE,
+        pxScale
       );
       return top;
     }
@@ -531,8 +541,8 @@ function drawBubble1x(
 }
 
 /**
- * Draws crisp 1x pixel-art duck bubbles, hover/selection name pills, and
- * bobbing gold selection triangle directly onto the 600x360 ImageData buffer.
+ * Draws crisp pixel-art duck bubbles, hover/selection name pills, and
+ * bobbing gold selection triangle directly onto the offscreen ImageData buffer.
  */
 export function drawDuckOverlay1x(
   imgBytes: Uint8ClampedArray,
@@ -553,89 +563,86 @@ export function drawDuckOverlay1x(
   const headY = Math.round(headTopY / s);
   const seed = hashId(duck.id);
 
-  activePxScale = s;
-  try {
-    let stackTopY = headY - 5;
+  let stackTopY = headY - 5;
 
-    if (duck.bubble.kind !== 'none') {
-      const bubbleTop = drawBubble1x(
-        imgBytes,
-        W,
-        H,
-        cx,
-        headY - 5,
-        duck.bubble.kind,
-        timeSec,
-        seed
-      );
-      stackTopY = bubbleTop - 3;
+  if (duck.bubble.kind !== 'none') {
+    const bubbleTop = drawBubble1x(
+      imgBytes,
+      W,
+      H,
+      cx,
+      headY - 5,
+      duck.bubble.kind,
+      timeSec,
+      seed,
+      s
+    );
+    stackTopY = bubbleTop - 3;
+  }
+
+  if (isSelected || isHovered) {
+    const label = normalizeAsciiUpper(duck.profile.shortName);
+    const textW = measurePixelText1x(label);
+    const padX = 3;
+    const padY = 2;
+    const pillW = textW + padX * 2 + 2;
+    const pillH = 5 + padY * 2 + 2;
+
+    const pillLeft = Math.max(2, Math.min(logicalW - pillW - 2, cx - (pillW >> 1)));
+    const minTop = isSelected ? 9 : 2;
+    const pillTop = Math.max(minTop, Math.min(logicalH - pillH - 2, stackTopY - pillH));
+    const pillRight = pillLeft + pillW - 1;
+    const pillBottom = pillTop + pillH - 1;
+
+    const borderRGB = isSelected ? GOLD : CREAM;
+    const textRGB = isSelected ? GOLD_HI : CREAM;
+
+    // 1px outer drop-ink edge for strong readability over sunlit walls & floors
+    fillRect(imgBytes, W, H, pillLeft + 1, pillBottom + 1, pillW - 2, 1, INK, s);
+
+    // Dark-plum interior + subtle top sheen
+    fillRect(imgBytes, W, H, pillLeft + 1, pillTop + 1, pillW - 2, pillH - 2, PILL_BG, s);
+    fillRect(imgBytes, W, H, pillLeft + 1, pillTop + 1, pillW - 2, 1, PILL_TOP_SHEEN, s);
+
+    // Sharp 1px gold (selected) or cream (hovered) border
+    fillRect(imgBytes, W, H, pillLeft, pillTop, pillW, 1, borderRGB, s);
+    fillRect(imgBytes, W, H, pillLeft, pillBottom, pillW, 1, borderRGB, s);
+    fillRect(imgBytes, W, H, pillLeft, pillTop, 1, pillH, borderRGB, s);
+    fillRect(imgBytes, W, H, pillRight, pillTop, 1, pillH, borderRGB, s);
+
+    // Crisp 3x5 pixel name
+    drawPixelText1x(
+      imgBytes,
+      W,
+      H,
+      label,
+      pillLeft + 1 + padX,
+      pillTop + 1 + padY,
+      textRGB,
+      s
+    );
+
+    if (isSelected) {
+      // Tiny bobbing warm-gold downward pointer triangle above the selected duck
+      const triBob = Math.round(Math.sin(timeSec * 6.5) * 1.1);
+      const tipX = Math.max(4, Math.min(logicalW - 5, cx));
+      const tipY = Math.max(4, pillTop - 2 + triBob);
+
+      // 1px dark-plum outline around gold 5x3 triangle
+      fillRect(imgBytes, W, H, tipX - 3, tipY - 3, 7, 1, INK, s);
+      setPx(imgBytes, W, H, tipX - 3, tipY - 2, INK, s);
+      setPx(imgBytes, W, H, tipX + 3, tipY - 2, INK, s);
+      setPx(imgBytes, W, H, tipX - 2, tipY - 1, INK, s);
+      setPx(imgBytes, W, H, tipX + 2, tipY - 1, INK, s);
+      setPx(imgBytes, W, H, tipX - 1, tipY, INK, s);
+      setPx(imgBytes, W, H, tipX + 1, tipY, INK, s);
+      setPx(imgBytes, W, H, tipX, tipY + 1, INK, s);
+
+      // Gold fill + bright top highlight
+      fillRect(imgBytes, W, H, tipX - 2, tipY - 2, 5, 1, GOLD_HI, s);
+      fillRect(imgBytes, W, H, tipX - 1, tipY - 1, 3, 1, GOLD, s);
+      setPx(imgBytes, W, H, tipX, tipY, GOLD, s);
     }
-
-    if (isSelected || isHovered) {
-      const label = normalizeAsciiUpper(duck.profile.shortName);
-      const textW = measurePixelText1x(label);
-      const padX = 3;
-      const padY = 2;
-      const pillW = textW + padX * 2 + 2;
-      const pillH = 5 + padY * 2 + 2;
-
-      const pillLeft = Math.max(2, Math.min(logicalW - pillW - 2, cx - (pillW >> 1)));
-      const minTop = isSelected ? 9 : 2;
-      const pillTop = Math.max(minTop, Math.min(logicalH - pillH - 2, stackTopY - pillH));
-      const pillRight = pillLeft + pillW - 1;
-      const pillBottom = pillTop + pillH - 1;
-
-      const borderRGB = isSelected ? GOLD : CREAM;
-      const textRGB = isSelected ? GOLD_HI : CREAM;
-
-      // 1px outer drop-ink edge for strong readability over sunlit walls & floors
-      fillRect(imgBytes, W, H, pillLeft + 1, pillBottom + 1, pillW - 2, 1, INK);
-
-      // Dark-plum interior + subtle top sheen
-      fillRect(imgBytes, W, H, pillLeft + 1, pillTop + 1, pillW - 2, pillH - 2, PILL_BG);
-      fillRect(imgBytes, W, H, pillLeft + 1, pillTop + 1, pillW - 2, 1, PILL_TOP_SHEEN);
-
-      // Sharp 1px gold (selected) or cream (hovered) border
-      fillRect(imgBytes, W, H, pillLeft, pillTop, pillW, 1, borderRGB);
-      fillRect(imgBytes, W, H, pillLeft, pillBottom, pillW, 1, borderRGB);
-      fillRect(imgBytes, W, H, pillLeft, pillTop, 1, pillH, borderRGB);
-      fillRect(imgBytes, W, H, pillRight, pillTop, 1, pillH, borderRGB);
-
-      // Crisp 3x5 pixel name
-      drawPixelText1x(
-        imgBytes,
-        W,
-        H,
-        label,
-        pillLeft + 1 + padX,
-        pillTop + 1 + padY,
-        textRGB
-      );
-
-      if (isSelected) {
-        // Tiny bobbing warm-gold downward pointer triangle above the selected duck
-        const triBob = Math.round(Math.sin(timeSec * 6.5) * 1.1);
-        const tipX = Math.max(4, Math.min(logicalW - 5, cx));
-        const tipY = Math.max(4, pillTop - 2 + triBob);
-
-        // 1px dark-plum outline around gold 5x3 triangle
-        fillRect(imgBytes, W, H, tipX - 3, tipY - 3, 7, 1, INK);
-        setPx(imgBytes, W, H, tipX - 3, tipY - 2, INK);
-        setPx(imgBytes, W, H, tipX + 3, tipY - 2, INK);
-        setPx(imgBytes, W, H, tipX - 2, tipY - 1, INK);
-        setPx(imgBytes, W, H, tipX + 2, tipY - 1, INK);
-        setPx(imgBytes, W, H, tipX - 1, tipY, INK);
-        setPx(imgBytes, W, H, tipX + 1, tipY, INK);
-        setPx(imgBytes, W, H, tipX, tipY + 1, INK);
-
-        // Gold fill + bright top highlight
-        fillRect(imgBytes, W, H, tipX - 2, tipY - 2, 5, 1, GOLD_HI);
-        fillRect(imgBytes, W, H, tipX - 1, tipY - 1, 3, 1, GOLD);
-        setPx(imgBytes, W, H, tipX, tipY, GOLD);
-      }
-    }
-  } finally {
-    activePxScale = 1;
   }
 }
 

@@ -1,3 +1,5 @@
+import { clamp } from '../utils/math';
+
 /**
  * Smooth full-bleed camera viewport controller for the native 1.0x voxel studio.
  * Handles cursor-centered wheel/pinch zoom, drag panning, soft world bounds,
@@ -28,10 +30,6 @@ const CONTENT_H = 532;
 const MAX_ZOOM = 4.5;
 const FOLLOW_MIN_ZOOM = 2.25;
 const DAMPING_RATE = 14;
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
 
 export class CameraViewport {
   public readonly worldW: number;

@@ -1,3 +1,5 @@
+import { fnv1aHash } from '../utils/math';
+
 /**
  * Per-colleague stylized duck voice profiles for Duck Software House.
  *
@@ -107,16 +109,6 @@ const ROSTER_DUCK_VOICES: Readonly<Record<string, Readonly<DuckVoiceProfile>>> =
   },
 };
 
-/** 32-bit FNV-1a hash for deterministic procedural voice generation. */
-function hashString(input: string): number {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return hash >>> 0;
-}
-
 /** Deterministic pseudo-random step (mulberry32-style) returning [0, 1). */
 function nextUnit(seed: number): [number, number] {
   let t = (seed + 0x6d2b79f5) >>> 0;
@@ -131,7 +123,7 @@ function lerp(min: number, max: number, t: number): number {
 }
 
 function deriveFallbackVoice(duckId: string): DuckVoiceProfile {
-  let seed = hashString(duckId || 'duck-default');
+  let seed = fnv1aHash(duckId || 'duck-default');
   let u0: number;
   let u1: number;
   let u2: number;

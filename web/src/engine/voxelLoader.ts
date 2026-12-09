@@ -148,10 +148,6 @@ export class VoxelAssetStore {
     return this.cache.has(url);
   }
 
-  getAllLoaded(): LoadedVoxelAsset[] {
-    return Array.from(this.cache.values());
-  }
-
   private async fetchAndInflate(url: string): Promise<LoadedVoxelAsset> {
     const response = await fetch(url);
     if (!response.ok) {

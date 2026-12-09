@@ -1,18 +1,10 @@
 import type { ApiAgentProfile } from '../types/backend';
 import type { AgentRole, ColleagueProfile } from '../types/studio';
+import { fnv1aHash } from '../utils/math';
 
 export const BASE_DUCK_ASSET_URL = '/assets/ducks/base/duck_voxels.json';
 
 const FALLBACK_ACCENTS = ['#e08b36', '#6b8ce0', '#9f6be0', '#38a89d', '#d65b88', '#83a83b'];
-
-function hashId(id: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < id.length; i++) {
-    h ^= id.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
 
 function defaultTraitsForRole(role: AgentRole): ColleagueProfile['traits'] {
   if (role === 'team_lead') {
@@ -216,7 +208,7 @@ export function mergeRosterFromBackend(apiProfiles: ApiAgentProfile[]): Colleagu
         personaPrompt,
       });
     } else {
-      const h = hashId(api.id);
+      const h = fnv1aHash(api.id);
       const roleDesk =
         api.role === 'team_lead'
           ? 'desk-ewa'

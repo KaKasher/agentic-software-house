@@ -12,6 +12,7 @@ import type {
 } from '../types/studio';
 import { getDuckVoice } from './duckVoices';
 import { SfxSynth } from './sfxSynth';
+import { clamp, randRange } from '../utils/math';
 
 const STORAGE_MUTED_KEY = 'duck-studio:sfx-muted';
 
@@ -90,25 +91,34 @@ interface SpatialMix {
 }
 
 function nowMs(): number {
-  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
-    return performance.now();
+  return performance.now();
+}
+
+class CooldownTracker {
+  private readonly timestamps = new Map<string, number>();
+
+  canFire(key: string, now: number, cooldownMs: number): boolean {
+    const prev = this.timestamps.get(key) ?? -Infinity;
+    return now - prev >= cooldownMs;
   }
-  return Date.now();
-}
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
+  mark(key: string, now: number): void {
+    this.timestamps.set(key, now);
+  }
 
-function randRange(min: number, max: number): number {
-  return min + Math.random() * (max - min);
+  tryFire(key: string, now: number, cooldownMs: number): boolean {
+    if (!this.canFire(key, now, cooldownMs)) return false;
+    this.timestamps.set(key, now);
+    return true;
+  }
+
+  clear(): void {
+    this.timestamps.clear();
+  }
 }
 
 function readStoredMuted(): boolean {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return false;
-    }
     return window.localStorage.getItem(STORAGE_MUTED_KEY) === 'true';
   } catch {
     return false;
@@ -117,9 +127,6 @@ function readStoredMuted(): boolean {
 
 function writeStoredMuted(muted: boolean): void {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return;
-    }
     window.localStorage.setItem(STORAGE_MUTED_KEY, muted ? 'true' : 'false');
   } catch {
     // Ignore storage privacy-mode or quota errors
@@ -168,29 +175,13 @@ export class StudioAudio {
     kanban: 'sprint_active',
   };
 
-  // UI throttling & hover deduplication
-  private lastWheelZoomMs = -Infinity;
-  private lastHoverTickMs = -Infinity;
+  // UI throttling & hover deduplication + autonomous SFX cooldowns
   private lastHoveredDuckId: string | null = null;
-  private lastSpinTickMs = -Infinity;
+  private readonly cooldowns = new CooldownTracker();
 
   // Suppression windows to keep deliberate cues crisp
   private scenarioSuppressUntilMs = -Infinity;
   private readonly duckSuppressUntilMs = new Map<string, number>();
-
-  // Autonomous SFX global & per-duck cooldown timestamps (wall-clock ms)
-  private lastSplashMs = -Infinity;
-  private lastCoffeeBrewMs = -Infinity;
-  private lastConfettiMs = -Infinity;
-  private lastJumpMs = -Infinity;
-  private lastWaveMs = -Infinity;
-  private lastTalkMs = -Infinity;
-  private lastKeyClackMs = -Infinity;
-  private lastSleepMs = -Infinity;
-  private lastBubblePopMs = -Infinity;
-  private lastWaddleTapMs = -Infinity;
-  private readonly lastDuckTalkMs = new Map<string, number>();
-  private readonly lastDuckBubbleMs = new Map<string, number>();
 
   // Ambient periodic cue schedules (sim timeSec)
   private readonly nextCodeClackSec = new Map<string, number>();
@@ -200,18 +191,16 @@ export class StudioAudio {
     this.synth = new SfxSynth();
     this.muted = readStoredMuted();
     this.synth.setMuted(this.muted);
-    this.tabHidden = typeof document !== 'undefined' ? document.hidden : false;
+    this.tabHidden = document.hidden;
 
     this.handleVisibilityChange = () => {
-      this.tabHidden = typeof document !== 'undefined' ? document.hidden : false;
+      this.tabHidden = document.hidden;
       if (!this.tabHidden) {
         this.needsSilentResync = true;
       }
     };
 
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this.handleVisibilityChange);
-    }
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
   unlock(): void {
@@ -273,9 +262,7 @@ export class StudioAudio {
     if (this.disposed) return;
     if (fromWheel) {
       if (this.muted || !this.synth.isUnlocked()) return;
-      const now = nowMs();
-      if (now - this.lastWheelZoomMs < WHEEL_ZOOM_COOLDOWN_MS) return;
-      this.lastWheelZoomMs = now;
+      if (!this.cooldowns.tryFire('wheelZoom', nowMs(), WHEEL_ZOOM_COOLDOWN_MS)) return;
       this.synth.playZoomPip(dir, 0.38);
       return;
     }
@@ -339,9 +326,7 @@ export class StudioAudio {
     this.lastHoveredDuckId = duckId;
 
     if (this.muted || !this.synth.isUnlocked()) return;
-    const now = nowMs();
-    if (now - this.lastHoverTickMs < HOVER_TICK_COOLDOWN_MS) return;
-    this.lastHoverTickMs = now;
+    if (!this.cooldowns.tryFire('hoverTick', nowMs(), HOVER_TICK_COOLDOWN_MS)) return;
 
     const voice = getDuckVoice(duckId);
     const pitchScale = voicePitchScale(voice.chirpPitch, 0.55);
@@ -352,9 +337,7 @@ export class StudioAudio {
     if (this.disposed) return;
     this.unlock();
     if (this.muted) return;
-    const now = nowMs();
-    if (now - this.lastSpinTickMs < INSPECTOR_SPIN_COOLDOWN_MS) return;
-    this.lastSpinTickMs = now;
+    if (!this.cooldowns.tryFire('spinTick', nowMs(), INSPECTOR_SPIN_COOLDOWN_MS)) return;
     this.synth.playSoftTick(1.08, 0.34);
   }
 
@@ -389,8 +372,7 @@ export class StudioAudio {
       this.lastHoveredDuckId = null;
     }
 
-    const isHidden =
-      this.tabHidden || (typeof document !== 'undefined' && document.hidden);
+    const isHidden = this.tabHidden || document.hidden;
 
     // Keep baseline synced without firing audio when locked, muted, paused, hidden, or resyncing
     if (
@@ -463,13 +445,10 @@ export class StudioAudio {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-    }
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.prevDuckStates.clear();
     this.duckSuppressUntilMs.clear();
-    this.lastDuckTalkMs.clear();
-    this.lastDuckBubbleMs.clear();
+    this.cooldowns.clear();
     this.nextCodeClackSec.clear();
     this.synth.dispose();
   }
@@ -621,24 +600,24 @@ export class StudioAudio {
     if (currProps.coffee === 'brewing') {
       if (this.prevProps.coffee !== 'brewing') {
         this.nextCoffeeAmbientSec = snap.timeSec + COFFEE_AMBIENT_FOLLOWUP_SEC * cdScale;
-        if (!inScenarioSuppress && now - this.lastCoffeeBrewMs >= COFFEE_BREW_COOLDOWN_MS * cdScale) {
+        if (!inScenarioSuppress && this.cooldowns.canFire('coffeeBrew', now, COFFEE_BREW_COOLDOWN_MS * cdScale)) {
           const mix = this.sampleCoffeeBarSpatial(snap, projectWorld);
           if (mix.audible) {
-            this.lastCoffeeBrewMs = now;
+            this.cooldowns.mark('coffeeBrew', now);
             this.synth.playEspressoBrew(clamp(mix.gain, 0.22, 0.85), mix.pan);
           }
         }
       } else if (
         !inScenarioSuppress &&
         snap.timeSec >= this.nextCoffeeAmbientSec &&
-        now - this.lastCoffeeBrewMs >= COFFEE_BREW_COOLDOWN_MS * cdScale
+        this.cooldowns.canFire('coffeeBrew', now, COFFEE_BREW_COOLDOWN_MS * cdScale)
       ) {
         this.nextCoffeeAmbientSec =
           snap.timeSec +
           randRange(COFFEE_AMBIENT_REPEAT_MIN_SEC, COFFEE_AMBIENT_REPEAT_MAX_SEC) * cdScale;
         const mix = this.sampleCoffeeBarSpatial(snap, projectWorld);
         if (mix.audible) {
-          this.lastCoffeeBrewMs = now;
+          this.cooldowns.mark('coffeeBrew', now);
           this.synth.playEspressoBrew(clamp(mix.gain * 0.72, 0.16, 0.62), mix.pan);
         }
       }
@@ -651,9 +630,8 @@ export class StudioAudio {
       !this.prevProps.confettiActive &&
       currProps.confettiActive &&
       !inScenarioSuppress &&
-      now - this.lastConfettiMs >= CONFETTI_COOLDOWN_MS
+      this.cooldowns.tryFire('confetti', now, CONFETTI_COOLDOWN_MS)
     ) {
-      this.lastConfettiMs = now;
       this.synth.playConfettiBurst(0.75);
     }
 
@@ -704,8 +682,7 @@ export class StudioAudio {
 
     // 1. Pond water entry / exit splash (high priority, always lively when walking the dock)
     if (prev.inWater !== duck.inWater && !inScenarioSuppress) {
-      if (mix.audible && now - this.lastSplashMs >= SPLASH_COOLDOWN_MS * cdScale) {
-        this.lastSplashMs = now;
+      if (mix.audible && this.cooldowns.tryFire('splash', now, SPLASH_COOLDOWN_MS * cdScale)) {
         this.synth.playSplash(duck.inWater, clamp(mix.gain * 1.05, 0.2, 0.92), mix.pan);
       }
     }
@@ -728,8 +705,7 @@ export class StudioAudio {
     if (actionChanged && !inScenarioSuppress && !duckSuppressed && mix.audible && allowSecondaryBg) {
       switch (duck.action) {
         case 'jump': {
-          if (now - this.lastJumpMs >= JUMP_COOLDOWN_MS * cdScale) {
-            this.lastJumpMs = now;
+          if (this.cooldowns.tryFire('jump', now, JUMP_COOLDOWN_MS * cdScale)) {
             this.synth.playJumpBoing(
               voicePitchScale(voice.chirpPitch, 0.8),
               mix.gain,
@@ -742,8 +718,7 @@ export class StudioAudio {
         }
 
         case 'wave': {
-          if (now - this.lastWaveMs >= WAVE_COOLDOWN_MS * cdScale) {
-            this.lastWaveMs = now;
+          if (this.cooldowns.tryFire('wave', now, WAVE_COOLDOWN_MS * cdScale)) {
             this.synth.playDuckQuack(voice, 'wave', mix.gain, mix.pan);
             actionCueFired = true;
             emittedSecondary = true;
@@ -752,13 +727,13 @@ export class StudioAudio {
         }
 
         case 'talk': {
-          const lastDuckTalk = this.lastDuckTalkMs.get(duck.id) ?? -Infinity;
+          const perDuckKey = `talk:${duck.id}`;
           if (
-            now - this.lastTalkMs >= TALK_GLOBAL_COOLDOWN_MS * cdScale &&
-            now - lastDuckTalk >= TALK_PER_DUCK_COOLDOWN_MS * cdScale
+            this.cooldowns.canFire('talk', now, TALK_GLOBAL_COOLDOWN_MS * cdScale) &&
+            this.cooldowns.canFire(perDuckKey, now, TALK_PER_DUCK_COOLDOWN_MS * cdScale)
           ) {
-            this.lastTalkMs = now;
-            this.lastDuckTalkMs.set(duck.id, now);
+            this.cooldowns.mark('talk', now);
+            this.cooldowns.mark(perDuckKey, now);
             const style = duck.bubble.kind === 'angry' ? 'angry' : 'chat';
             this.synth.playDuckQuack(voice, style, mix.gain, mix.pan);
             actionCueFired = true;
@@ -768,8 +743,7 @@ export class StudioAudio {
         }
 
         case 'code': {
-          if (now - this.lastKeyClackMs >= KEY_CLACK_COOLDOWN_MS * cdScale) {
-            this.lastKeyClackMs = now;
+          if (this.cooldowns.tryFire('keyClack', now, KEY_CLACK_COOLDOWN_MS * cdScale)) {
             this.synth.playKeyClackBurst(mix.gain * 0.85, mix.pan);
             this.nextCodeClackSec.set(
               duck.id,
@@ -782,8 +756,7 @@ export class StudioAudio {
         }
 
         case 'sleep': {
-          if (now - this.lastSleepMs >= SLEEP_COOLDOWN_MS * cdScale) {
-            this.lastSleepMs = now;
+          if (this.cooldowns.tryFire('sleep', now, SLEEP_COOLDOWN_MS * cdScale)) {
             this.synth.playBubblePop('sleep', mix.gain * 0.9, mix.pan);
             actionCueFired = true;
             emittedSecondary = true;
@@ -818,13 +791,13 @@ export class StudioAudio {
       mix.audible &&
       allowSecondaryBg
     ) {
-      const lastDuckBubble = this.lastDuckBubbleMs.get(duck.id) ?? -Infinity;
+      const perDuckKey = `bubble:${duck.id}`;
       if (
-        now - this.lastBubblePopMs >= BUBBLE_GLOBAL_COOLDOWN_MS * cdScale &&
-        now - lastDuckBubble >= BUBBLE_PER_DUCK_COOLDOWN_MS * cdScale
+        this.cooldowns.canFire('bubblePop', now, BUBBLE_GLOBAL_COOLDOWN_MS * cdScale) &&
+        this.cooldowns.canFire(perDuckKey, now, BUBBLE_PER_DUCK_COOLDOWN_MS * cdScale)
       ) {
-        this.lastBubblePopMs = now;
-        this.lastDuckBubbleMs.set(duck.id, now);
+        this.cooldowns.mark('bubblePop', now);
+        this.cooldowns.mark(perDuckKey, now);
         this.synth.playBubblePop(currKind, mix.gain * 0.9, mix.pan);
         emittedSecondary = true;
       }
@@ -847,9 +820,8 @@ export class StudioAudio {
         if (
           mix.audible &&
           (isFocused || mix.zoomRatio >= CLOSE_ZOOM_CODE_AMBIENT_RATIO) &&
-          now - this.lastKeyClackMs >= KEY_CLACK_COOLDOWN_MS * cdScale
+          this.cooldowns.tryFire('keyClack', now, KEY_CLACK_COOLDOWN_MS * cdScale)
         ) {
-          this.lastKeyClackMs = now;
           this.synth.playKeyClackBurst(mix.gain * 0.62, mix.pan);
           emittedSecondary = true;
         }
@@ -866,9 +838,8 @@ export class StudioAudio {
       const currAnimStep = computeAnimStep(duck.animTime);
       if (
         currAnimStep !== prev.animStep &&
-        now - this.lastWaddleTapMs >= WADDLE_TAP_COOLDOWN_MS * cdScale
+        this.cooldowns.tryFire('waddleTap', now, WADDLE_TAP_COOLDOWN_MS * cdScale)
       ) {
-        this.lastWaddleTapMs = now;
         const baseGain = duck.action === 'swim' && duck.path.length === 0 ? 0.16 : 0.22;
         const waddleGain = mix.visible ? baseGain : baseGain * 0.65;
         this.synth.playWaddleTap(duck.inWater, waddleGain, mix.pan);

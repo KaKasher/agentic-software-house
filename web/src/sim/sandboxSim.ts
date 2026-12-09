@@ -13,7 +13,6 @@ import { COLLEAGUE_ROSTER } from '../data/roster';
 import type {
   ColleagueProfile,
   CrtState,
-  DuckAction,
   DuckBubble,
   DuckCommand,
   DuckEntity,
@@ -22,171 +21,40 @@ import type {
   ScenarioPreset,
   SceneSnapshot,
 } from '../types/studio';
+import { formatTimeSec } from '../utils/format';
+import { clamp, randRange } from '../utils/math';
+import {
+  applyBackendDuckState as applyBackendDirectiveToSim,
+  applyBackendProps,
+  type BackendBridgeContext,
+  syncBridgeRosterProfiles,
+} from './backendSimBridge';
+import {
+  ACTION_FPS,
+  type AutonomousActivity,
+  type BackendDuckDirective,
+  type BackendDuckStatus,
+  CODE_BUBBLE_BY_ID,
+  CODE_STATUS_BY_ID,
+  type DuckRuntime,
+  lerpAngleDeg,
+  MAX_LOG_ENTRIES,
+  pickRandom,
+  type SeatTarget,
+  SWIM_SPEED,
+  vectorToFacingDeg,
+  WALK_SPEED,
+} from './duckState';
 import { StudioPathfinder, type PathWaypoint } from './pathfinder';
+import {
+  applyScenarioArrival as applyScenarioArrivalForDuck,
+  applyScenarioPreset,
+  configureOpeningDuck,
+  refreshScenarioActiveRole as refreshScenarioRoleForDuck,
+  type ScenarioContext,
+} from './sandboxScenarios';
 
-export const ACTION_FPS: Record<DuckAction, number> = {
-  idle: 10,
-  walk: 16,
-  swim: 14,
-  jump: 16,
-  wave: 14,
-  code: 16,
-  think: 10,
-  talk: 15,
-  sleep: 8,
-};
-
-const WALK_SPEED = 72; // vox/sec (~1.5 tiles/sec)
-const SWIM_SPEED = 44; // vox/sec (~0.92 tiles/sec)
-const MAX_LOG_ENTRIES = 12;
-
-type AutonomousActivity = 'code' | 'swim' | 'coffee' | 'kanban' | 'nap' | 'chat' | 'wave';
-type DuckPhase = 'traveling' | 'seating' | 'active';
-type ScenarioRole =
-  | 'none'
-  | 'sprint_worker'
-  | 'sprint_lead'
-  | 'sprint_reviewer'
-  | 'rework_hotfix'
-  | 'rework_debate'
-  | 'rework_mediate'
-  | 'rework_reject'
-  | 'celebrate'
-  | 'pond_party'
-  | 'pond_nap';
-
-interface SeatTarget {
-  wx: number;
-  wy: number;
-  wz: number;
-  facingDeg: number;
-  kind: 'desk' | 'bench';
-}
-
-interface DuckRuntime {
-  phase: DuckPhase;
-  targetFacingDeg: number;
-  seatTarget: SeatTarget | null;
-  swimLegsRemaining: number;
-  swimPauseTimer: number;
-  subStateTimer: number;
-  atDesk: boolean;
-  onBench: boolean;
-  atCoffeeBar: boolean;
-  scenarioRole: ScenarioRole;
-  reservedSpotKey: string | null;
-  lastActivity: AutonomousActivity;
-  pendingArrivalFacingDeg: number | null;
-  backendArrivalAction: DuckAction | null;
-  backendArrivalBubble: DuckBubble | null;
-  backendArrivalPartnerId: string | null;
-}
-
-export type BackendDuckStatus =
-  | 'planning'
-  | 'coding'
-  | 'reviewing'
-  | 'talking'
-  | 'reflecting'
-  | 'waiting_on_dep'
-  | 'idle'
-  | 'celebrating'
-  | 'failed';
-
-export interface BackendDuckDirective {
-  status: BackendDuckStatus;
-  goalLabel: string;
-  statusLine: string;
-  bubble: DuckBubble;
-  partnerId?: string | null;
-  targetSpot?: 'desk' | 'kanban' | 'partner' | 'lounge' | 'coffee' | 'pond' | 'celebrate';
-  logEntry?: string;
-}
-
-const CELEBRATE_TILES: GridPoint[] = [
-  { col: 4, row: 4 },
-  { col: 6, row: 4 },
-  { col: 8, row: 4 },
-  { col: 4, row: 7 },
-  { col: 6, row: 7 },
-  { col: 8, row: 7 },
-];
-
-const CODE_STATUS_BY_ID: Record<string, string[]> = {
-  'michal-taczka': [
-    'Implementing HTTP webhook endpoint',
-    'Patching API pagination & retry guard',
-    'Wiring up integration test fixtures',
-  ],
-  'jan-pieprzyca': [
-    'Polishing pixel UI hover transitions',
-    'Refining inspector layout & contrast',
-    'Tuning browser workflow ergonomics',
-  ],
-  'zaneta-zaba': [
-    'Hardening storage edge cases & schema',
-    'Verifying transaction rollback paths',
-    'Tracing downstream interface contracts',
-  ],
-  'marek-marucha': [
-    'Hunting race condition in worker pool',
-    'Reproducing flaky integration failure',
-    'Hardening low-level state serializer',
-  ],
-  'ewa-borsuk': [
-    'Drafting crisp task brief & interfaces',
-    'Trimming sprint scope & dependencies',
-    'Preparing clean handoff checklist',
-  ],
-  'tomek-wrobel': [
-    'Auditing candidate commit & test logs',
-    'Verifying acceptance criteria evidence',
-    'Writing dry, thorough PR review notes',
-  ],
-};
-
-const CODE_BUBBLE_BY_ID: Record<string, string> = {
-  'michal-taczka': 'API',
-  'jan-pieprzyca': 'UI',
-  'zaneta-zaba': 'SQL',
-  'marek-marucha': 'Fix',
-  'ewa-borsuk': 'Spec',
-  'tomek-wrobel': 'PR',
-};
-
-function randRange(min: number, max: number): number {
-  return min + Math.random() * (max - min);
-}
-
-function pickRandom<T>(items: readonly T[]): T {
-  return items[Math.floor(Math.random() * items.length)];
-}
-
-function normalizeDeg(deg: number): number {
-  const m = deg % 360;
-  return m < 0 ? m + 360 : m;
-}
-
-/**
- * Studio facing convention:
- * rotDeg = 0 faces +Y (South), 90 faces +X (East), 180 faces -Y (North), 270 faces -X (West).
- */
-function vectorToFacingDeg(dx: number, dy: number): number {
-  return normalizeDeg((Math.atan2(dx, dy) * 180) / Math.PI);
-}
-
-function lerpAngleDeg(currentDeg: number, targetDeg: number, alpha: number): number {
-  const diff = ((targetDeg - currentDeg + 540) % 360) - 180;
-  if (Math.abs(diff) < 0.25) return normalizeDeg(targetDeg);
-  return normalizeDeg(currentDeg + diff * alpha);
-}
-
-function formatClock(timeSec: number): string {
-  const total = Math.max(0, Math.floor(timeSec));
-  const mins = Math.floor(total / 60);
-  const secs = total % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
+export { ACTION_FPS, type BackendDuckDirective, type BackendDuckStatus };
 
 export class SandboxSimulation {
   private readonly pathfinder: StudioPathfinder;
@@ -273,205 +141,44 @@ export class SandboxSimulation {
       this.runtimeById[duck.id] = rt;
       this.backendStatusById[duck.id] = 'idle';
 
-      this.configureOpeningDuck(duck, rt);
+      configureOpeningDuck(this.scenarioContext(), duck, rt);
     });
   }
 
-  private configureOpeningDuck(duck: DuckEntity, rt: DuckRuntime): void {
-    const ws = WORKSTATION_BY_ID[duck.profile.deskId];
+  private scenarioContext(): ScenarioContext {
+    return {
+      pathfinder: this.pathfinder,
+      ducks: this.ducks,
+      runtimeById: this.runtimeById,
+      props: this.props,
+      pushLog: (d, msg) => this.pushLog(d, msg),
+      leaveCurrentStation: (d) => this.leaveCurrentStation(d),
+      routeDuckToTile: (d, tile, allowWater, facingDeg, seatTarget) =>
+        this.routeDuckToTile(d, tile, allowWater, facingDeg, seatTarget),
+      syncProps: () => this.syncProps(),
+    };
+  }
 
-    switch (duck.id) {
-      case 'michal-taczka': {
-        if (ws) {
-          duck.wx = ws.seatWx;
-          duck.wy = ws.seatWy;
-          duck.wz = FLOOR_Z + 2;
-          duck.facingDeg = ws.seatFacingDeg;
-          rt.targetFacingDeg = ws.seatFacingDeg;
-        }
-        duck.action = 'code';
-        duck.goal = 'code';
-        duck.goalLabel = 'Coding at Desk 1';
-        duck.statusLine = 'Implementing HTTP webhook endpoint';
-        duck.bubble = { kind: 'code', text: 'API' };
-        duck.stateTimer = 11.5;
-        rt.phase = 'active';
-        rt.atDesk = true;
-        rt.subStateTimer = 4.8;
-        rt.lastActivity = 'code';
-        this.props.crtByDeskId[duck.profile.deskId] = 'coding';
-        this.pushLog(duck, 'Coding HTTP webhook handler at Desk 1');
-        break;
-      }
-
-      case 'jan-pieprzyca': {
-        const startPos = tileToWorld(13, 4);
-        duck.wx = startPos.wx;
-        duck.wy = startPos.wy;
-        duck.wz = DUCK_SWIM_Z;
-        duck.inWater = true;
-        duck.action = 'swim';
-        duck.goal = 'swim';
-        duck.goalLabel = 'Pond Swim Break';
-        duck.statusLine = 'Floating by the lotus pads for UI inspiration';
-        duck.bubble = { kind: 'none' };
-        duck.stateTimer = 10;
-        rt.lastActivity = 'swim';
-        rt.swimLegsRemaining = 2;
-        rt.reservedSpotKey = 'pond:12,5';
-        const swimPath = this.pathfinder.findPath(
-          duck.wx,
-          duck.wy,
-          { col: 12, row: 5 },
-          true
-        );
-        duck.path = swimPath;
-        if (swimPath.length > 0) {
-          const facing = vectorToFacingDeg(
-            swimPath[0].wx - duck.wx,
-            swimPath[0].wy - duck.wy
-          );
-          duck.facingDeg = facing;
-          rt.targetFacingDeg = facing;
-          rt.phase = 'traveling';
-        } else {
-          duck.facingDeg = 220;
-          rt.targetFacingDeg = 220;
-          rt.phase = 'active';
-        }
-        this.props.crtByDeskId[duck.profile.deskId] = 'off';
-        this.pushLog(duck, 'Enjoying an indoor pond swim break');
-        break;
-      }
-
-      case 'zaneta-zaba': {
-        if (ws) {
-          duck.wx = ws.seatWx;
-          duck.wy = ws.seatWy;
-          duck.wz = FLOOR_Z + 2;
-          duck.facingDeg = ws.seatFacingDeg;
-          rt.targetFacingDeg = ws.seatFacingDeg;
-        }
-        duck.action = 'code';
-        duck.goal = 'code';
-        duck.goalLabel = 'Coding at Desk 3';
-        duck.statusLine = 'Hardening storage edge cases & schema';
-        duck.bubble = { kind: 'code', text: 'SQL' };
-        duck.stateTimer = 14;
-        rt.phase = 'active';
-        rt.atDesk = true;
-        rt.subStateTimer = 5.6;
-        rt.lastActivity = 'code';
-        this.props.crtByDeskId[duck.profile.deskId] = 'coding';
-        this.pushLog(duck, 'Tracing backend storage edge cases at Desk 3');
-        break;
-      }
-
-      case 'marek-marucha': {
-        const startPos = tileToWorld(4, 7);
-        const coffeeSpot = STUDIO_SPOTS.coffeeBar[0];
-        duck.wx = startPos.wx;
-        duck.wy = startPos.wy;
-        duck.wz = FLOOR_Z;
-        duck.action = 'walk';
-        duck.goal = 'coffee';
-        duck.goalLabel = 'Espresso Run';
-        duck.statusLine = 'Walking to the espresso bar for a double shot';
-        duck.bubble = { kind: 'coffee', text: '☕' };
-        duck.stateTimer = 9;
-        rt.phase = 'traveling';
-        rt.lastActivity = 'coffee';
-        rt.reservedSpotKey = 'coffee:0';
-        rt.pendingArrivalFacingDeg = coffeeSpot.facingDeg;
-        duck.path = this.pathfinder.findPath(
-          duck.wx,
-          duck.wy,
-          { col: coffeeSpot.col, row: coffeeSpot.row },
-          false
-        );
-        if (duck.path.length > 0) {
-          const facing = vectorToFacingDeg(
-            duck.path[0].wx - duck.wx,
-            duck.path[0].wy - duck.wy
-          );
-          duck.facingDeg = facing;
-          rt.targetFacingDeg = facing;
-        }
-        this.props.crtByDeskId[duck.profile.deskId] = 'off';
-        this.pushLog(duck, 'Heading to the espresso bar before debugging');
-        break;
-      }
-
-      case 'ewa-borsuk': {
-        const kanbanSpot = STUDIO_SPOTS.kanbanStand[1];
-        const pos = tileToWorld(kanbanSpot.col, kanbanSpot.row);
-        duck.wx = pos.wx;
-        duck.wy = pos.wy;
-        duck.wz = FLOOR_Z;
-        duck.facingDeg = kanbanSpot.facingDeg;
-        rt.targetFacingDeg = kanbanSpot.facingDeg;
-        duck.action = 'think';
-        duck.goal = 'kanban';
-        duck.goalLabel = 'Reviewing Kanban';
-        duck.statusLine = 'Reviewing sprint scope on the Kanban board';
-        duck.bubble = { kind: 'think', text: 'Sprint' };
-        duck.stateTimer = 10.5;
-        rt.phase = 'active';
-        rt.lastActivity = 'kanban';
-        rt.reservedSpotKey = 'kanban:1';
-        this.props.crtByDeskId[duck.profile.deskId] = 'off';
-        this.pushLog(duck, 'Reviewing active sprint lanes on Kanban board');
-        break;
-      }
-
-      case 'tomek-wrobel': {
-        if (ws) {
-          duck.wx = ws.seatWx;
-          duck.wy = ws.seatWy;
-          duck.wz = FLOOR_Z + 2;
-          duck.facingDeg = ws.seatFacingDeg;
-          rt.targetFacingDeg = ws.seatFacingDeg;
-        }
-        duck.action = 'think';
-        duck.goal = 'code';
-        duck.goalLabel = 'Inspecting PR';
-        duck.statusLine = 'Inspecting candidate commit & test evidence';
-        duck.bubble = { kind: 'think', text: 'PR #42' };
-        duck.stateTimer = 13;
-        rt.phase = 'active';
-        rt.atDesk = true;
-        rt.subStateTimer = 6.2;
-        rt.lastActivity = 'code';
-        this.props.crtByDeskId[duck.profile.deskId] = 'thinking';
-        this.pushLog(duck, 'Auditing candidate commit at Review Desk');
-        break;
-      }
-
-      default: {
-        // Fallback for any future 7th+ roster colleague
-        if (ws) {
-          duck.wx = ws.seatWx;
-          duck.wy = ws.seatWy;
-          duck.wz = FLOOR_Z + 2;
-          duck.facingDeg = ws.seatFacingDeg;
-          rt.targetFacingDeg = ws.seatFacingDeg;
-          rt.atDesk = true;
-          this.props.crtByDeskId[duck.profile.deskId] = 'coding';
-        }
-        duck.action = 'code';
-        duck.goal = 'code';
-        duck.goalLabel = 'Coding';
-        duck.statusLine = 'Working on assigned ticket';
-        duck.bubble = { kind: 'code' };
-        rt.phase = 'active';
-        this.pushLog(duck, 'Joined the studio shift');
-        break;
-      }
-    }
+  private backendBridgeContext(): BackendBridgeContext {
+    return {
+      ducks: this.ducks,
+      duckById: this.duckById,
+      runtimeById: this.runtimeById,
+      backendStatusById: this.backendStatusById,
+      timeSec: this.timeSec,
+      leaveCurrentStation: (d) => this.leaveCurrentStation(d),
+      findChatTileNearPartner: (d, partner) => this.findChatTileNearPartner(d, partner),
+      routeDuckToTile: (d, tile, allowWater, facingDeg, seatTarget) =>
+        this.routeDuckToTile(d, tile, allowWater, facingDeg, seatTarget),
+      onRemovedDuck: (id) => {
+        if (this.selectedDuckId === id) this.selectedDuckId = null;
+        if (this.hoveredDuckId === id) this.hoveredDuckId = null;
+      },
+    };
   }
 
   private pushLog(duck: DuckEntity, message: string): void {
-    const entry = `[${formatClock(this.timeSec)}] ${message}`;
+    const entry = `[${formatTimeSec(this.timeSec)}] ${message}`;
     duck.activityLog = [entry, ...duck.activityLog].slice(0, MAX_LOG_ENTRIES);
   }
 
@@ -732,7 +439,7 @@ export class SandboxSimulation {
 
     // Handle locked scenario roles first
     if (rt.scenarioRole !== 'none' && !duck.manualOverride) {
-      this.applyScenarioArrival(duck, rt);
+      applyScenarioArrivalForDuck(this.scenarioContext(), duck, rt);
       return;
     }
 
@@ -919,120 +626,6 @@ export class SandboxSimulation {
     }
   }
 
-  private applyScenarioArrival(duck: DuckEntity, rt: DuckRuntime): void {
-    switch (rt.scenarioRole) {
-      case 'sprint_worker': {
-        duck.action = 'code';
-        duck.goalLabel = 'Sprint Coding';
-        const lines = CODE_STATUS_BY_ID[duck.id] ?? ['Shipping sprint ticket'];
-        duck.statusLine = pickRandom(lines);
-        duck.bubble = { kind: 'code', text: CODE_BUBBLE_BY_ID[duck.id] ?? 'Ship' };
-        duck.stateTimer = randRange(6, 11);
-        rt.subStateTimer = randRange(4, 7);
-        this.props.crtByDeskId[duck.profile.deskId] = 'coding';
-        break;
-      }
-
-      case 'sprint_lead': {
-        duck.action = 'talk';
-        duck.goalLabel = 'Sprint Dispatch';
-        duck.statusLine = 'Coordinating active sprint lanes on Kanban';
-        duck.bubble = { kind: 'talk', text: 'Sprint!' };
-        duck.stateTimer = randRange(6, 9);
-        break;
-      }
-
-      case 'sprint_reviewer': {
-        duck.action = 'think';
-        duck.goalLabel = 'Sprint Review';
-        duck.statusLine = 'Inspecting incoming worker diffs & test runs';
-        duck.bubble = { kind: 'think', text: 'Diff' };
-        duck.stateTimer = randRange(6, 10);
-        rt.subStateTimer = randRange(4, 7);
-        this.props.crtByDeskId[duck.profile.deskId] = 'thinking';
-        break;
-      }
-
-      case 'rework_hotfix': {
-        duck.action = 'code';
-        duck.goalLabel = 'Rework Hotfix';
-        if (duck.id === 'zaneta-zaba') {
-          duck.statusLine = 'Untangling merge conflict in storage module';
-          duck.bubble = { kind: 'fail', text: 'Merge!' };
-        } else if (duck.id === 'jan-pieprzyca') {
-          duck.statusLine = 'Patching frontend regression from rework report';
-          duck.bubble = { kind: 'code', text: 'UI Fix' };
-        } else {
-          duck.statusLine = 'Hotfixing failing acceptance test suite';
-          duck.bubble = { kind: 'fail', text: 'Fix!' };
-        }
-        duck.stateTimer = randRange(6, 10);
-        rt.subStateTimer = randRange(3.5, 6);
-        break;
-      }
-
-      case 'rework_debate': {
-        duck.action = 'talk';
-        duck.goalLabel = 'Pushing Back';
-        duck.statusLine = 'Arguing test flake with Tomek at Kanban';
-        duck.bubble = { kind: 'angry', text: 'Works!' };
-        duck.stateTimer = randRange(5, 8);
-        break;
-      }
-
-      case 'rework_reject': {
-        duck.action = 'talk';
-        duck.goalLabel = 'Changes Requested';
-        duck.statusLine = 'Pointing to failed evidence on Kanban board';
-        duck.bubble = { kind: 'fail', text: 'Rework' };
-        duck.stateTimer = randRange(5, 8);
-        break;
-      }
-
-      case 'rework_mediate': {
-        duck.action = 'talk';
-        duck.goalLabel = 'Triage & Scope';
-        duck.statusLine = 'Mediating rework plan between Marek & Tomek';
-        duck.bubble = { kind: 'think', text: 'Triage' };
-        duck.stateTimer = randRange(5, 8);
-        break;
-      }
-
-      case 'celebrate': {
-        duck.action = Math.random() < 0.65 ? 'jump' : 'wave';
-        duck.goalLabel = 'Shipped! 🎉';
-        duck.statusLine = 'Celebrating approved release with the team!';
-        const cheers = ['LGTM!', 'Shipped!', '100%!', 'Clean!', 'Merged!', 'GG!'];
-        duck.bubble = { kind: 'pass', text: pickRandom(cheers) };
-        duck.stateTimer = randRange(2.5, 4.5);
-        break;
-      }
-
-      case 'pond_party': {
-        duck.action = 'swim';
-        duck.goalLabel = 'Pond Break';
-        duck.statusLine = 'Cooling off in the indoor lily pond';
-        duck.bubble = { kind: 'none' };
-        rt.swimPauseTimer = randRange(1.5, 3.2);
-        rt.swimLegsRemaining = 3;
-        break;
-      }
-
-      case 'pond_nap': {
-        duck.action = 'sleep';
-        duck.goalLabel = 'Bench Power Nap';
-        duck.statusLine = 'Fast asleep on the sunlit cedar bench';
-        duck.bubble = { kind: 'sleep', text: 'Zzz' };
-        duck.stateTimer = 20;
-        break;
-      }
-
-      case 'none':
-      default:
-        break;
-    }
-  }
-
   private updateActiveBehavior(duck: DuckEntity, rt: DuckRuntime, dt: number): void {
     if (this.backendMode) {
       const bStatus = this.backendStatusById[duck.id] ?? 'idle';
@@ -1116,7 +709,12 @@ export class SandboxSimulation {
 
     // Scenario loop behaviors (when not overridden manually)
     if (rt.scenarioRole !== 'none' && !duck.manualOverride) {
-      this.refreshScenarioActiveRole(duck, rt);
+      refreshScenarioRoleForDuck(
+        duck,
+        rt,
+        () => this.launchNextPondCruiseLeg(duck, rt),
+        () => this.chooseNextAutonomousActivity(duck)
+      );
       return;
     }
 
@@ -1127,55 +725,6 @@ export class SandboxSimulation {
     }
 
     this.chooseNextAutonomousActivity(duck);
-  }
-
-  private refreshScenarioActiveRole(duck: DuckEntity, rt: DuckRuntime): void {
-    switch (rt.scenarioRole) {
-      case 'celebrate': {
-        duck.action = duck.action === 'jump' ? 'wave' : 'jump';
-        duck.stateTimer = randRange(2.2, 4.2);
-        break;
-      }
-      case 'sprint_lead': {
-        duck.action = duck.action === 'talk' ? 'think' : 'talk';
-        duck.bubble = {
-          kind: duck.action === 'talk' ? 'talk' : 'think',
-          text: duck.action === 'talk' ? 'Go!' : 'Scope',
-        };
-        duck.stateTimer = randRange(4.5, 7.5);
-        break;
-      }
-      case 'rework_mediate': {
-        duck.action = duck.action === 'talk' ? 'think' : 'talk';
-        duck.stateTimer = randRange(4, 6.5);
-        break;
-      }
-      case 'rework_debate':
-      case 'rework_reject': {
-        duck.action = duck.action === 'talk' ? 'think' : 'talk';
-        duck.stateTimer = randRange(4.5, 7);
-        break;
-      }
-      case 'pond_party': {
-        this.launchNextPondCruiseLeg(duck, rt);
-        break;
-      }
-      case 'pond_nap': {
-        duck.stateTimer = 20;
-        break;
-      }
-      case 'sprint_worker':
-      case 'sprint_reviewer':
-      case 'rework_hotfix': {
-        duck.stateTimer = randRange(6, 11);
-        break;
-      }
-      case 'none':
-      default: {
-        this.chooseNextAutonomousActivity(duck);
-        break;
-      }
-    }
   }
 
   private launchNextPondCruiseLeg(duck: DuckEntity, rt: DuckRuntime): void {
@@ -1604,247 +1153,7 @@ export class SandboxSimulation {
 
   setScenario(preset: ScenarioPreset): void {
     this.scenario = preset;
-
-    for (const duck of this.ducks) {
-      duck.manualOverride = false;
-      this.runtimeById[duck.id].scenarioRole = 'none';
-    }
-
-    switch (preset) {
-      case 'sandbox': {
-        this.props.kanban = 'sprint_active';
-        this.props.confettiActive = false;
-        for (const duck of this.ducks) {
-          const rt = this.runtimeById[duck.id];
-          if (duck.action === 'jump') {
-            duck.action = 'idle';
-            duck.bubble = { kind: 'none' };
-            duck.stateTimer = randRange(0.5, 2.5);
-          } else if (rt.phase === 'active') {
-            duck.stateTimer = Math.min(duck.stateTimer, randRange(4, 11));
-          }
-          this.pushLog(duck, 'Switched to autonomous Studio Sandbox');
-        }
-        this.syncProps();
-        break;
-      }
-
-      case 'sprint': {
-        this.props.kanban = 'sprint_active';
-        this.props.gpuRack = 'workers_active';
-        this.props.confettiActive = false;
-        for (const ws of WORKSTATIONS) {
-          this.props.crtByDeskId[ws.id] = ws.variant === 'lead' ? 'thinking' : 'coding';
-        }
-
-        for (const duck of this.ducks) {
-          const rt = this.runtimeById[duck.id];
-          const wasAtDesk = rt.atDesk;
-          this.leaveCurrentStation(duck);
-
-          if (duck.id === 'ewa-borsuk') {
-            const spot = STUDIO_SPOTS.kanbanStand[1];
-            rt.scenarioRole = 'sprint_lead';
-            rt.reservedSpotKey = 'kanban:1';
-            duck.goal = 'kanban';
-            duck.goalLabel = 'Sprint Dispatch';
-            duck.statusLine = 'Heading to Kanban board to kick off sprint';
-            duck.bubble = { kind: 'talk', text: 'Sprint!' };
-            this.routeDuckToTile(duck, { col: spot.col, row: spot.row }, false, spot.facingDeg);
-            this.pushLog(duck, 'Sprint started — coordinating at Kanban');
-          } else {
-            const ws = WORKSTATION_BY_ID[duck.profile.deskId];
-            const isReviewer = duck.profile.role === 'final_reviewer';
-            rt.scenarioRole = isReviewer ? 'sprint_reviewer' : 'sprint_worker';
-            duck.goal = 'code';
-            duck.goalLabel = isReviewer ? 'Sprint Review' : 'Sprint Coding';
-            duck.statusLine = isReviewer
-              ? 'Heading to Review Desk for sprint PR queue'
-              : 'Rushing to workstation for active sprint';
-            duck.bubble = isReviewer
-              ? { kind: 'think', text: 'Queue' }
-              : { kind: 'code', text: 'Sprint' };
-            if (wasAtDesk && ws) {
-              rt.atDesk = true;
-              rt.phase = 'active';
-              rt.targetFacingDeg = ws.seatFacingDeg;
-              duck.path = [];
-              this.applyScenarioArrival(duck, rt);
-            } else if (ws) {
-              this.routeDuckToTile(duck, ws.approachTile, false, ws.seatFacingDeg, {
-                wx: ws.seatWx,
-                wy: ws.seatWy,
-                wz: FLOOR_Z + 2,
-                facingDeg: ws.seatFacingDeg,
-                kind: 'desk',
-              });
-            }
-            this.pushLog(duck, 'All hands on deck — sprint activated!');
-          }
-        }
-        break;
-      }
-
-      case 'rework': {
-        this.props.kanban = 'rework_alert';
-        this.props.gpuRack = 'error';
-        this.props.confettiActive = false;
-        this.props.crtByDeskId['desk-1'] = 'tests_fail';
-        this.props.crtByDeskId['desk-2'] = 'coding';
-        this.props.crtByDeskId['desk-3'] = 'conflict';
-        this.props.crtByDeskId['desk-4'] = 'tests_fail';
-        this.props.crtByDeskId['desk-ewa'] = 'thinking';
-        this.props.crtByDeskId['desk-tomek'] = 'tests_fail';
-
-        for (const duck of this.ducks) {
-          const rt = this.runtimeById[duck.id];
-          const wasAtDesk = rt.atDesk;
-          this.leaveCurrentStation(duck);
-
-          if (duck.id === 'tomek-wrobel') {
-            const spot = STUDIO_SPOTS.kanbanStand[0];
-            rt.scenarioRole = 'rework_reject';
-            rt.reservedSpotKey = 'kanban:0';
-            duck.goal = 'kanban';
-            duck.goalLabel = 'Changes Requested';
-            duck.statusLine = 'Flagging failed test evidence at Kanban';
-            duck.bubble = { kind: 'fail', text: 'Rework' };
-            this.routeDuckToTile(duck, { col: spot.col, row: spot.row }, false, 110);
-            this.pushLog(duck, 'Rejected candidate commit — missing test proof');
-          } else if (duck.id === 'ewa-borsuk') {
-            const spot = STUDIO_SPOTS.kanbanStand[1];
-            rt.scenarioRole = 'rework_mediate';
-            rt.reservedSpotKey = 'kanban:1';
-            duck.goal = 'kanban';
-            duck.goalLabel = 'Triage';
-            duck.statusLine = 'Mediating rework scope at Kanban board';
-            duck.bubble = { kind: 'think', text: 'Triage' };
-            this.routeDuckToTile(duck, { col: spot.col, row: spot.row }, false, spot.facingDeg);
-            this.pushLog(duck, 'Triaging rework alert & merge conflict');
-          } else if (duck.id === 'marek-marucha') {
-            const spot = STUDIO_SPOTS.kanbanStand[2];
-            rt.scenarioRole = 'rework_debate';
-            rt.reservedSpotKey = 'kanban:2';
-            duck.goal = 'chat';
-            duck.goalLabel = 'Pushing Back!';
-            duck.statusLine = 'Marching to Kanban to challenge Tomek’s rejection';
-            duck.bubble = { kind: 'angry', text: 'Works!' };
-            this.routeDuckToTile(duck, { col: spot.col, row: spot.row }, false, 250);
-            this.pushLog(duck, 'Pushing back on rework rejection at Kanban!');
-          } else {
-            const ws = WORKSTATION_BY_ID[duck.profile.deskId];
-            rt.scenarioRole = 'rework_hotfix';
-            duck.goal = 'code';
-            duck.goalLabel = 'Hotfixing Build';
-            duck.statusLine =
-              duck.id === 'zaneta-zaba'
-                ? 'Resolving merge conflict at Desk 3'
-                : 'Heading to desk to patch failing tests';
-            duck.bubble = { kind: 'fail', text: 'Fix!' };
-            if (wasAtDesk && ws) {
-              rt.atDesk = true;
-              rt.phase = 'active';
-              rt.targetFacingDeg = ws.seatFacingDeg;
-              duck.path = [];
-              this.applyScenarioArrival(duck, rt);
-            } else if (ws) {
-              this.routeDuckToTile(duck, ws.approachTile, false, ws.seatFacingDeg, {
-                wx: ws.seatWx,
-                wy: ws.seatWy,
-                wz: FLOOR_Z + 2,
-                facingDeg: ws.seatFacingDeg,
-                kind: 'desk',
-              });
-            }
-            this.pushLog(duck, 'Rework alert! Racing to hotfix build');
-          }
-        }
-        break;
-      }
-
-      case 'celebrate': {
-        this.props.kanban = 'approved';
-        this.props.gpuRack = 'inkling_review';
-        this.props.confettiActive = true;
-        for (const ws of WORKSTATIONS) {
-          this.props.crtByDeskId[ws.id] = 'tests_pass';
-        }
-
-        this.ducks.forEach((duck, index) => {
-          const rt = this.runtimeById[duck.id];
-          this.leaveCurrentStation(duck);
-          rt.scenarioRole = 'celebrate';
-          const spot = CELEBRATE_TILES[index % CELEBRATE_TILES.length];
-          duck.goal = 'wave';
-          duck.goalLabel = 'Release Party!';
-          duck.statusLine = 'Gathering in the center to celebrate shipping!';
-          duck.bubble = { kind: 'pass', text: 'LGTM!' };
-          this.routeDuckToTile(duck, spot, false, 30 + (index % 3) * 10);
-          this.pushLog(duck, 'Release approved — confetti time!');
-        });
-        break;
-      }
-
-      case 'pond_break': {
-        this.props.kanban = 'empty';
-        this.props.gpuRack = 'idle';
-        this.props.confettiActive = false;
-        for (const ws of WORKSTATIONS) {
-          this.props.crtByDeskId[ws.id] = 'off';
-        }
-
-        let swimSpotIdx = 0;
-        for (const duck of this.ducks) {
-          const rt = this.runtimeById[duck.id];
-          const wasOnBench = rt.onBench;
-          this.leaveCurrentStation(duck);
-
-          if (duck.id === 'jan-pieprzyca') {
-            const bench = STUDIO_SPOTS.napBench;
-            rt.scenarioRole = 'pond_nap';
-            rt.reservedSpotKey = 'nap:bench';
-            duck.goal = 'nap';
-            duck.goalLabel = 'Bench Power Nap';
-            duck.statusLine = 'Claiming the sunlit cedar bench for a pond-side nap';
-            duck.bubble = { kind: 'sleep', text: 'Zzz' };
-            if (wasOnBench) {
-              rt.onBench = true;
-              rt.phase = 'active';
-              rt.targetFacingDeg = bench.facingDeg;
-              duck.path = [];
-              this.applyScenarioArrival(duck, rt);
-            } else {
-              this.routeDuckToTile(duck, bench.approachTile, false, bench.facingDeg, {
-                wx: bench.sitWx,
-                wy: bench.sitWy,
-                wz: bench.sitWz,
-                facingDeg: bench.facingDeg,
-                kind: 'bench',
-              });
-            }
-            this.pushLog(duck, 'Pond break! Claiming the sunlit nap bench');
-          } else {
-            const spot =
-              STUDIO_SPOTS.pondSwimSpots[swimSpotIdx % STUDIO_SPOTS.pondSwimSpots.length];
-            swimSpotIdx += 1;
-            rt.scenarioRole = 'pond_party';
-            rt.reservedSpotKey = `pond:${spot.col},${spot.row}`;
-            rt.swimLegsRemaining = 3;
-            duck.goal = 'swim';
-            duck.goalLabel = 'Pond Break';
-            duck.statusLine = duck.inWater
-              ? 'Splashing around the indoor pond with the team'
-              : 'Waddling down the cedar dock for pond break!';
-            duck.bubble = { kind: 'none' };
-            this.routeDuckToTile(duck, spot, true, null);
-            this.pushLog(duck, 'Pond break — heading down the cedar dock!');
-          }
-        }
-        break;
-      }
-    }
-
-    this.syncProps();
+    applyScenarioPreset(this.scenarioContext(), preset);
   }
 
   commandDuck(duckId: string, cmd: DuckCommand): void {
@@ -1892,87 +1201,11 @@ export class SandboxSimulation {
   }
 
   syncRosterProfiles(profiles: ColleagueProfile[]): void {
-    const incomingIds = new Set(profiles.map((p) => p.id));
-
-    // Remove colleagues deleted from roster
-    for (let i = this.ducks.length - 1; i >= 0; i--) {
-      const d = this.ducks[i];
-      if (!incomingIds.has(d.id)) {
-        this.leaveCurrentStation(d);
-        this.ducks.splice(i, 1);
-        delete this.duckById[d.id];
-        delete this.runtimeById[d.id];
-        delete this.backendStatusById[d.id];
-        if (this.selectedDuckId === d.id) this.selectedDuckId = null;
-        if (this.hoveredDuckId === d.id) this.hoveredDuckId = null;
-      }
-    }
-
-    // Update existing and spawn new colleagues
-    profiles.forEach((profile, index) => {
-      const existing = this.duckById[profile.id];
-      if (existing) {
-        existing.profile = profile;
-        return;
-      }
-      const ws = WORKSTATION_BY_ID[profile.deskId];
-      const spot = STUDIO_SPOTS.chatSpots[index % STUDIO_SPOTS.chatSpots.length];
-      const pos = ws ? { wx: ws.seatWx, wy: ws.seatWy } : tileToWorld(spot.col, spot.row);
-      const duck: DuckEntity = {
-        id: profile.id,
-        profile,
-        wx: pos.wx,
-        wy: pos.wy,
-        wz: ws ? FLOOR_Z + 2 : FLOOR_Z,
-        facingDeg: ws ? ws.seatFacingDeg : 35,
-        action: 'idle',
-        animTime: index * 1.3,
-        inWater: false,
-        goal: 'code',
-        goalLabel: 'Ready',
-        statusLine: 'Ready in the studio',
-        bubble: { kind: 'none' },
-        activityLog: [],
-        path: [],
-        stateTimer: randRange(4, 9),
-        manualOverride: false,
-        partnerId: null,
-      };
-      const rt: DuckRuntime = {
-        phase: 'active',
-        targetFacingDeg: duck.facingDeg,
-        seatTarget: null,
-        swimLegsRemaining: 0,
-        swimPauseTimer: 0,
-        subStateTimer: randRange(3, 6),
-        atDesk: Boolean(ws),
-        onBench: false,
-        atCoffeeBar: false,
-        scenarioRole: 'none',
-        reservedSpotKey: null,
-        lastActivity: 'code',
-        pendingArrivalFacingDeg: null,
-        backendArrivalAction: null,
-        backendArrivalBubble: null,
-        backendArrivalPartnerId: null,
-      };
-      this.ducks.push(duck);
-      this.duckById[duck.id] = duck;
-      this.runtimeById[duck.id] = rt;
-      this.backendStatusById[duck.id] = 'idle';
-    });
+    syncBridgeRosterProfiles(this.backendBridgeContext(), profiles);
   }
 
   setBackendProps(partial: Partial<OfficePropStates>): void {
-    if (partial.kanban !== undefined) this.props.kanban = partial.kanban;
-    if (partial.gpuRack !== undefined) this.props.gpuRack = partial.gpuRack;
-    if (partial.coffee !== undefined) this.props.coffee = partial.coffee;
-    if (partial.confettiActive !== undefined) this.props.confettiActive = partial.confettiActive;
-    if (partial.crtByDeskId) {
-      for (const [deskId, state] of Object.entries(partial.crtByDeskId)) {
-        this.props.crtByDeskId[deskId] = state;
-      }
-    }
+    applyBackendProps(this.props, partial);
   }
 
   clearAllActivityLogs(): void {
@@ -1985,7 +1218,7 @@ export class SandboxSimulation {
     const duck = this.duckById[duckId];
     if (!duck) return;
     const recent = entries.slice(-MAX_LOG_ENTRIES).reverse();
-    duck.activityLog = recent.map((item) => `[${formatClock(item.seconds)}] ${item.text}`);
+    duck.activityLog = recent.map((item) => `[${formatTimeSec(item.seconds)}] ${item.text}`);
   }
 
   applyBackendDuckState(
@@ -1994,133 +1227,13 @@ export class SandboxSimulation {
     snapImmediate = false,
     logTimeSec?: number
   ): void {
-    const duck = this.duckById[duckId];
-    if (!duck) return;
-    const rt = this.runtimeById[duckId];
-    const prevStatus = this.backendStatusById[duckId] ?? 'idle';
-    const prevPartnerId = duck.partnerId;
-    this.backendStatusById[duckId] = directive.status;
-
-    duck.goalLabel = directive.goalLabel;
-    duck.statusLine = directive.statusLine;
-    duck.bubble = { ...directive.bubble };
-    duck.manualOverride = false;
-    duck.partnerId = directive.partnerId ?? null;
-    rt.scenarioRole = 'none';
-
-    if (directive.logEntry) {
-      const stamped = `[${formatClock(logTimeSec ?? this.timeSec)}] ${directive.logEntry}`;
-      if (duck.activityLog[0] !== stamped) {
-        duck.activityLog = [stamped, ...duck.activityLog].slice(0, MAX_LOG_ENTRIES);
-      }
-    }
-
-    const desiredAction: DuckAction =
-      directive.status === 'coding' ? 'code' :
-      directive.status === 'planning' ? 'think' :
-      directive.status === 'reviewing' ? 'think' :
-      directive.status === 'talking' ? 'talk' :
-      directive.status === 'reflecting' ? 'think' :
-      directive.status === 'celebrating' ? 'jump' :
-      directive.status === 'waiting_on_dep' ? 'think' :
-      'idle';
-
-    const spot =
-      directive.targetSpot ??
-      (directive.status === 'planning' ? 'kanban' :
-       directive.status === 'talking' ? (directive.partnerId ? 'partner' : 'kanban') :
-       directive.status === 'celebrating' ? 'celebrate' :
-       directive.status === 'waiting_on_dep' ? 'lounge' :
-       directive.status === 'idle' ? 'lounge' :
-       'desk');
-
-    const duckIdx = Math.max(0, this.ducks.indexOf(duck));
-
-    // Resolve concrete destination coordinates / tile
-    let destTile: GridPoint | null = null;
-    let destSeat: SeatTarget | null = null;
-    let destFacing: number | null = null;
-    let snapPos: { wx: number; wy: number; wz: number; facing: number; atDesk: boolean } | null = null;
-
-    const ws = WORKSTATION_BY_ID[duck.profile.deskId];
-    if (spot === 'desk' && ws) {
-      destTile = ws.approachTile;
-      destSeat = { wx: ws.seatWx, wy: ws.seatWy, wz: FLOOR_Z + 2, facingDeg: ws.seatFacingDeg, kind: 'desk' };
-      destFacing = ws.seatFacingDeg;
-      snapPos = { wx: ws.seatWx, wy: ws.seatWy, wz: FLOOR_Z + 2, facing: ws.seatFacingDeg, atDesk: true };
-    } else if (spot === 'kanban') {
-      const kSpot = STUDIO_SPOTS.kanbanStand[duckIdx % STUDIO_SPOTS.kanbanStand.length];
-      destTile = { col: kSpot.col, row: kSpot.row };
-      destFacing = kSpot.facingDeg;
-      const w = tileToWorld(kSpot.col, kSpot.row);
-      snapPos = { wx: w.wx, wy: w.wy, wz: FLOOR_Z, facing: kSpot.facingDeg, atDesk: false };
-    } else if (spot === 'partner' && directive.partnerId && this.duckById[directive.partnerId]) {
-      const partner = this.duckById[directive.partnerId];
-      const chatTile = this.findChatTileNearPartner(duck, partner) ?? STUDIO_SPOTS.chatSpots[duckIdx % STUDIO_SPOTS.chatSpots.length];
-      destTile = chatTile;
-      const w = tileToWorld(chatTile.col, chatTile.row);
-      const facing = vectorToFacingDeg(partner.wx - w.wx, partner.wy - w.wy);
-      destFacing = facing;
-      snapPos = { wx: w.wx, wy: w.wy, wz: FLOOR_Z, facing, atDesk: false };
-    } else if (spot === 'celebrate') {
-      const cSpot = CELEBRATE_TILES[duckIdx % CELEBRATE_TILES.length];
-      destTile = cSpot;
-      destFacing = 35;
-      const w = tileToWorld(cSpot.col, cSpot.row);
-      snapPos = { wx: w.wx, wy: w.wy, wz: FLOOR_Z, facing: 35, atDesk: false };
-    } else {
-      const lSpot = STUDIO_SPOTS.chatSpots[duckIdx % STUDIO_SPOTS.chatSpots.length];
-      destTile = lSpot;
-      destFacing = 30;
-      const w = tileToWorld(lSpot.col, lSpot.row);
-      snapPos = { wx: w.wx, wy: w.wy, wz: FLOOR_Z, facing: 30, atDesk: false };
-    }
-
-    if (snapImmediate && snapPos) {
-      this.leaveCurrentStation(duck);
-      duck.partnerId = directive.partnerId ?? null;
-      duck.wx = snapPos.wx;
-      duck.wy = snapPos.wy;
-      duck.wz = snapPos.wz;
-      duck.facingDeg = snapPos.facing;
-      rt.targetFacingDeg = snapPos.facing;
-      duck.inWater = false;
-      duck.path = [];
-      rt.phase = 'active';
-      rt.atDesk = snapPos.atDesk;
-      rt.backendArrivalAction = null;
-      rt.backendArrivalBubble = null;
-      rt.backendArrivalPartnerId = null;
-      duck.action = desiredAction;
-      duck.stateTimer = randRange(5, 10);
-      return;
-    }
-
-    // Smooth live routing: avoid restarting walk if already at the same station
-    if (spot === 'desk' && rt.atDesk) {
-      duck.action = desiredAction;
-      rt.phase = 'active';
-      if (ws) rt.targetFacingDeg = ws.seatFacingDeg;
-      return;
-    }
-    if (prevStatus === directive.status && prevPartnerId === (directive.partnerId ?? null) && rt.phase !== 'active') {
-      return;
-    }
-    if (prevStatus === directive.status && directive.status === 'idle') {
-      return;
-    }
-
-    this.leaveCurrentStation(duck);
-    duck.partnerId = directive.partnerId ?? null;
-    rt.backendArrivalAction = desiredAction;
-    rt.backendArrivalBubble = { ...directive.bubble };
-    rt.backendArrivalPartnerId = directive.partnerId ?? null;
-    if (destTile) {
-      this.routeDuckToTile(duck, destTile, false, destFacing, destSeat);
-    } else {
-      rt.phase = 'active';
-      duck.action = desiredAction;
-    }
+    applyBackendDirectiveToSim(
+      this.backendBridgeContext(),
+      duckId,
+      directive,
+      snapImmediate,
+      logTimeSec
+    );
   }
 
   setSelectedDuck(duckId: string | null): void {
@@ -2141,7 +1254,7 @@ export class SandboxSimulation {
 
   setSpeed(speed: number): void {
     if (!Number.isFinite(speed)) return;
-    this.speed = Math.max(0, Math.min(5, speed));
+    this.speed = clamp(speed, 0, 5);
   }
 
   getSnapshot(): SceneSnapshot {

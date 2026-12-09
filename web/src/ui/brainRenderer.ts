@@ -1,5 +1,8 @@
 import type { BrainEntry, MemoryAgentSnapshot, MemoryResponse } from '../types/backend';
 import type { ColleagueProfile } from '../types/studio';
+import { formatTimeSec } from '../utils/format';
+
+export { formatTimeSec };
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -10,13 +13,6 @@ function el<K extends keyof HTMLElementTagNameMap>(
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
-}
-
-export function formatTimeSec(sec: number): string {
-  const total = Math.max(0, Math.floor(sec));
-  const mins = Math.floor(total / 60);
-  const rem = total % 60;
-  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
 export function formatTokens(n: number | undefined | null): string {

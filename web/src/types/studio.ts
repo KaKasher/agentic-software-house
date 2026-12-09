@@ -4,6 +4,8 @@
  * and ready for future live-run SSE / replay adapters.
  */
 
+import type { PathWaypoint } from '../sim/pathfinder';
+
 export type DuckAction =
   | 'idle'
   | 'walk'
@@ -42,12 +44,6 @@ export type AgentRole = 'worker' | 'team_lead' | 'final_reviewer';
 export interface GridPoint {
   col: number;
   row: number;
-}
-
-export interface WorldPos {
-  wx: number;
-  wy: number;
-  wz: number;
 }
 
 export interface VoxelBox {
@@ -169,7 +165,7 @@ export interface DuckEntity {
   /** Recent sandbox/office micro-events for the Duck Inspector log */
   activityLog: string[];
   /** Current pathfinding waypoints in world space */
-  path: Array<{ wx: number; wy: number; inWater: boolean }>;
+  path: PathWaypoint[];
   /** Seconds remaining in current activity before picking next autonomous behavior */
   stateTimer: number;
   /** When true, user manually commanded this duck; stays until timer expires or 'auto' */
@@ -198,6 +194,6 @@ export interface SceneSnapshot {
 }
 
 export interface HitResult {
-  kind: 'duck' | 'prop' | 'none';
+  kind: 'duck' | 'none';
   id: string | null;
 }

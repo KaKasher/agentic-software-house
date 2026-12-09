@@ -1,5 +1,4 @@
 import type {
-  AgentTraceResponse,
   ApiAgentProfile,
   ApiHealth,
   ApiRosterResponse,
@@ -123,12 +122,6 @@ export class StudioApiClient {
     );
   }
 
-  async getAgentTrace(runId: string, agentId: string): Promise<AgentTraceResponse> {
-    return requestJson<AgentTraceResponse>(
-      `/api/runs/${encodeURIComponent(runId)}/agent-trace/${encodeURIComponent(agentId)}`
-    );
-  }
-
   async readCandidateFile(runId: string, relPath: string): Promise<CandidateFileResponse> {
     const params = new URLSearchParams({ path: relPath });
     return requestJson<CandidateFileResponse>(
@@ -199,48 +192,26 @@ export class RunEventStream {
       handlers.onStateChange('open');
     };
 
-    es.addEventListener('house_event', (msg) => {
-      if (this.closedExplicitly) return;
-      try {
-        handlers.onHouseEvent(JSON.parse((msg as MessageEvent).data) as HouseEvent);
-      } catch {
-        // ignore malformed frame
-      }
-    });
+    const bindJsonEvent = <T>(name: string, fn: (data: T) => void): void => {
+      es.addEventListener(name, (msg) => {
+        if (this.closedExplicitly) return;
+        try {
+          fn(JSON.parse((msg as MessageEvent).data) as T);
+        } catch {
+          // ignore malformed SSE frame
+        }
+      });
+    };
 
-    es.addEventListener('llm_call', (msg) => {
-      if (this.closedExplicitly) return;
-      try {
-        handlers.onLlmCall(JSON.parse((msg as MessageEvent).data) as LlmCallRecord);
-      } catch {
-        // ignore
-      }
-    });
-
-    es.addEventListener('worker_step', (msg) => {
-      if (this.closedExplicitly) return;
-      try {
-        handlers.onWorkerStep(
-          JSON.parse((msg as MessageEvent).data) as {
-            attempt_id: string;
-            task_id: string | null;
-            agent_id: string | null;
-            step: WorkerStep;
-          }
-        );
-      } catch {
-        // ignore
-      }
-    });
-
-    es.addEventListener('console_line', (msg) => {
-      if (this.closedExplicitly) return;
-      try {
-        handlers.onConsoleLine(JSON.parse((msg as MessageEvent).data) as { index: number; line: string });
-      } catch {
-        // ignore
-      }
-    });
+    bindJsonEvent<HouseEvent>('house_event', handlers.onHouseEvent);
+    bindJsonEvent<LlmCallRecord>('llm_call', handlers.onLlmCall);
+    bindJsonEvent<{
+      attempt_id: string;
+      task_id: string | null;
+      agent_id: string | null;
+      step: WorkerStep;
+    }>('worker_step', handlers.onWorkerStep);
+    bindJsonEvent<{ index: number; line: string }>('console_line', handlers.onConsoleLine);
 
     es.addEventListener('run_complete', (msg) => {
       if (this.closedExplicitly) return;

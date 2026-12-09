@@ -1,5 +1,6 @@
 import { renderAsset1x } from '../engine/voxelProjector';
 import type { DuckEntity, LoadedVoxelAsset } from '../types/studio';
+import { clamp } from '../utils/math';
 
 const INSPECTOR_W = 256;
 const INSPECTOR_H = 144;
@@ -20,10 +21,6 @@ const BG_LAND_B = 236;
 const BG_SWIM_R = 228;
 const BG_SWIM_G = 245;
 const BG_SWIM_B = 252;
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
 
 function angularDistanceDeg(a: number, b: number): number {
   const diff = Math.abs(a - b) % 360;

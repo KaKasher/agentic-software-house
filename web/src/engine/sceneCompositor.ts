@@ -9,6 +9,7 @@ import {
   buildAnimatedEnvPlacements,
   buildStaticStudioPlacements,
 } from '../data/floorplan';
+import { BASE_DUCK_ASSET_URL } from '../data/roster';
 import type {
   AnimatedEnvPlacement,
   CameraPreset,
@@ -20,6 +21,7 @@ import type {
   StaticPlacement,
   VoxelBox,
 } from '../types/studio';
+import { clampInt } from '../utils/math';
 import { CameraViewport, type WorldRect } from './cameraViewport';
 import { PixelConfetti, drawDuckOverlay1x } from './pixelFx';
 import type { VoxelAssetStore } from './voxelLoader';
@@ -62,7 +64,6 @@ const OUTLINE_R = 21;
 const OUTLINE_G = 18;
 const OUTLINE_B = 32;
 
-const BASE_DUCK_FALLBACK_URL = '/assets/ducks/base/duck_voxels.json';
 const CRT_GROUP_BASE = 30;
 const DUCK_GROUP_BASE = 50;
 
@@ -84,10 +85,6 @@ interface DuckOverlayRecord {
   headTopY: number;
   depth: number;
   priority: number;
-}
-
-function clampInt(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
 }
 
 function findSpriteTopSolidRow(sprite: DepthSprite): number {
@@ -175,10 +172,6 @@ export class SceneCompositor {
 
     this.staticPlacements = buildStaticStudioPlacements();
     this.animatedEnvPlacements = buildAnimatedEnvPlacements();
-  }
-
-  getCameraViewport(): CameraViewport {
-    return this.camera;
   }
 
   getCameraPreset(): CameraPreset {
@@ -527,96 +520,43 @@ export class SceneCompositor {
       }
     }
 
-    // 3. Dynamic GPU Rack
-    const gpuAsset = this.store.get(ASSET_URLS.gpuRack);
-    if (gpuAsset) {
-      const gpuIdx = this.registerAsset(gpuAsset);
-      const state = snapshot.props.gpuRack;
-      const frames = gpuAsset.actions[state] ?? gpuAsset.actions['idle'];
-      if (frames && frames.length > 0) {
-        const frame =
-          ((Math.floor(snapshot.timeSec * 6) % frames.length) + frames.length) % frames.length;
-        const anchor = DYNAMIC_PROP_ANCHORS.gpuRack;
-        const sprite = this.spriteCache.getSprite(
-          gpuAsset,
-          state,
-          frame,
-          cameraYaw - anchor.rotDeg,
-          PITCH_DEG,
-          SCALE
-        );
-        this.stampSpriteIntoBuffers(
-          activeBuffers,
-          sprite,
-          gpuIdx,
-          anchor.wx,
-          anchor.wy,
-          anchor.wz,
-          anchor.groupId,
-          cosC,
-          sinC
-        );
-      }
-    }
-
-    // 4. Dynamic Kanban Whiteboard
-    const kanbanAsset = this.store.get(ASSET_URLS.kanban);
-    if (kanbanAsset) {
-      const kanbanIdx = this.registerAsset(kanbanAsset);
-      const state = snapshot.props.kanban;
-      const anchor = DYNAMIC_PROP_ANCHORS.kanban;
-      const sprite = this.spriteCache.getSprite(
-        kanbanAsset,
-        state,
-        0,
-        cameraYaw - anchor.rotDeg,
-        PITCH_DEG,
-        SCALE
-      );
-      this.stampSpriteIntoBuffers(
-        activeBuffers,
-        sprite,
-        kanbanIdx,
-        anchor.wx,
-        anchor.wy,
-        anchor.wz,
-        anchor.groupId,
-        cosC,
-        sinC
-      );
-    }
-
-    // 5. Dynamic Espresso Coffee Bar
-    const coffeeAsset = this.store.get(ASSET_URLS.coffee);
-    if (coffeeAsset) {
-      const coffeeIdx = this.registerAsset(coffeeAsset);
-      const state = snapshot.props.coffee;
-      const frames = coffeeAsset.actions[state] ?? coffeeAsset.actions['idle'];
-      if (frames && frames.length > 0) {
-        const frame =
-          ((Math.floor(snapshot.timeSec * 7) % frames.length) + frames.length) % frames.length;
-        const anchor = DYNAMIC_PROP_ANCHORS.coffee;
-        const sprite = this.spriteCache.getSprite(
-          coffeeAsset,
-          state,
-          frame,
-          cameraYaw - anchor.rotDeg,
-          PITCH_DEG,
-          SCALE
-        );
-        this.stampSpriteIntoBuffers(
-          activeBuffers,
-          sprite,
-          coffeeIdx,
-          anchor.wx,
-          anchor.wy,
-          anchor.wz,
-          anchor.groupId,
-          cosC,
-          sinC
-        );
-      }
-    }
+    // 3-5. Dynamic Props: GPU Rack, Kanban Whiteboard, Espresso Coffee Bar
+    this.stampDynamicProp(
+      activeBuffers,
+      ASSET_URLS.gpuRack,
+      snapshot.props.gpuRack,
+      'idle',
+      6,
+      DYNAMIC_PROP_ANCHORS.gpuRack,
+      snapshot.timeSec,
+      cameraYaw,
+      cosC,
+      sinC
+    );
+    this.stampDynamicProp(
+      activeBuffers,
+      ASSET_URLS.kanban,
+      snapshot.props.kanban,
+      'empty',
+      null,
+      DYNAMIC_PROP_ANCHORS.kanban,
+      snapshot.timeSec,
+      cameraYaw,
+      cosC,
+      sinC
+    );
+    this.stampDynamicProp(
+      activeBuffers,
+      ASSET_URLS.coffee,
+      snapshot.props.coffee,
+      'idle',
+      7,
+      DYNAMIC_PROP_ANCHORS.coffee,
+      snapshot.timeSec,
+      cameraYaw,
+      cosC,
+      sinC
+    );
 
     // 6. All Ducks
     this.duckGroupToId.clear();
@@ -625,7 +565,7 @@ export class SceneCompositor {
     for (let i = 0; i < snapshot.ducks.length; i++) {
       const duck = snapshot.ducks[i];
       const duckAsset =
-        this.store.get(duck.profile.assetUrl) ?? this.store.get(BASE_DUCK_FALLBACK_URL);
+        this.store.get(duck.profile.assetUrl) ?? this.store.get(BASE_DUCK_ASSET_URL);
       if (!duckAsset) continue;
 
       const duckAssetIdx = this.registerAsset(duckAsset);
@@ -737,6 +677,48 @@ export class SceneCompositor {
    * Paints the warm sunlit architectural drafting-mat backdrop, subtle world-anchored
    * blueprint dots (so panning feels grounded), and a soft cast shadow beneath the loft.
    */
+  private stampDynamicProp(
+    activeBuffers: PhaseBuffers,
+    assetUrl: string,
+    state: string,
+    fallbackAction: string,
+    frameRateHz: number | null,
+    anchor: { wx: number; wy: number; wz: number; rotDeg: number; groupId: number },
+    timeSec: number,
+    cameraYaw: number,
+    cosC: number,
+    sinC: number
+  ): void {
+    const asset = this.store.get(assetUrl);
+    if (!asset) return;
+    const assetIdx = this.registerAsset(asset);
+    const frames = asset.actions[state] ?? asset.actions[fallbackAction];
+    if (!frames || frames.length === 0) return;
+    const frame =
+      frameRateHz == null
+        ? 0
+        : ((Math.floor(timeSec * frameRateHz) % frames.length) + frames.length) % frames.length;
+    const sprite = this.spriteCache.getSprite(
+      asset,
+      state,
+      frame,
+      cameraYaw - anchor.rotDeg,
+      PITCH_DEG,
+      SCALE
+    );
+    this.stampSpriteIntoBuffers(
+      activeBuffers,
+      sprite,
+      assetIdx,
+      anchor.wx,
+      anchor.wy,
+      anchor.wz,
+      anchor.groupId,
+      cosC,
+      sinC
+    );
+  }
+
   private paintStudioBackdrop(): void {
     const ctx = this.displayCtx;
     const W = this.displayCanvas.width;

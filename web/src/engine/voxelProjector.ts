@@ -1,4 +1,5 @@
 import type { LoadedVoxelAsset, VoxelBox } from '../types/studio';
+import { clampInt } from '../utils/math';
 
 export interface DepthSprite {
   w: number;
@@ -16,10 +17,6 @@ const BG_LAND_1X: [number, number, number, number] = [247, 244, 236, 255];
 const BG_SWIM_1X: [number, number, number, number] = [228, 245, 252, 255];
 const SH_LAND_1X: readonly [number, number, number] = [223, 217, 204];
 const SH_SWIM_1X: readonly [number, number, number] = [168, 224, 244];
-
-function clampInt(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
 
 function resolveActionBox(
   asset: LoadedVoxelAsset,
@@ -63,10 +60,6 @@ export class DepthSpriteCache {
 
   clear(): void {
     this.cache.clear();
-  }
-
-  get size(): number {
-    return this.cache.size;
   }
 
   /**
