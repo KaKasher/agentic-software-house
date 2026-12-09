@@ -1,4 +1,4 @@
-from .__main__ import main
+from .cli import main
 from .manager import ConflictError, ManagedRun, RunManager
 from .runs import RunStore
 from .server import (
