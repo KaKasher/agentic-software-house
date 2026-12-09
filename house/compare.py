@@ -8,13 +8,20 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from uuid import uuid4
 
-from .__main__ import (
-    _add_live_args, _build_live_report, _load_brief, _record_run_finished,
-    _start_managed_servers, _validate_endpoint, _validate_live_args,
+from .cli_common import (
+    add_live_args,
+    build_live_report,
+    install_sigterm_handler,
+    load_brief,
+    record_run_finished,
+    start_managed_servers,
+    validate_endpoint,
+    validate_live_args,
 )
 from .live import LiveBackend, LiveConfig
 from .orchestrator import run_project
 from .roster import Roster
+from .runtime import read_ndjson
 from .servers import ServerManager
 from .workspace import Workspace
 
@@ -26,14 +33,10 @@ def _peer_flagged_tasks(report: dict) -> set[str]:
     }
     events_file = report.get('events_file')
     if isinstance(events_file, str) and events_file and Path(events_file).is_file():
-        try:
-            for line in Path(events_file).read_text(encoding='utf-8').splitlines():
-                ev = json.loads(line)
-                if (ev.get('type') == 'peer_reviewed' and isinstance(ev.get('data'), dict)
-                        and ev['data'].get('approved') is False and isinstance(ev.get('task_id'), str)):
-                    flagged.add(ev['task_id'])
-        except (OSError, ValueError):
-            pass
+        for ev in read_ndjson(Path(events_file), tolerant=True):
+            if (ev.get('type') == 'peer_reviewed' and isinstance(ev.get('data'), dict)
+                    and ev['data'].get('approved') is False and isinstance(ev.get('task_id'), str)):
+                flagged.add(ev['task_id'])
     return flagged
 
 
@@ -131,9 +134,9 @@ def run_pair(
             )
             result = run_project(brief, backend, workspace, max_rounds=max_rounds,
                                  max_workers=max_workers, emit=variant_emit)
-            _record_run_finished(backend, result)
-        report = _build_live_report(result, brief, workspace, backend, max_workers=max_workers,
-                                    seconds=round(perf_counter() - started, 3), events=events, servers=servers)
+            record_run_finished(backend, result)
+        report = build_live_report(result, brief, workspace, backend, max_workers=max_workers,
+                                   seconds=round(perf_counter() - started, 3), events=events, servers=servers)
         report_file = workspace.output / 'report.json'
         report_file.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         pair[key] = {**summarize_report(report), 'report': str(report_file)}
@@ -191,20 +194,20 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, help='Output directory for comparison artifacts')
     parser.add_argument('--workers', type=int, choices=range(1, 5), default=1, help='Worker limit (default: 1)')
     parser.add_argument('--rounds', type=int, default=3, help='Maximum rounds (default: 3)')
-    _add_live_args(parser)
+    add_live_args(parser)
     args = parser.parse_args(argv)
 
     if args.rounds < 1:
         parser.error('--rounds must be positive')
     if args.pi_max_turns is not None and args.pi_max_turns < 1:
         parser.error('--pi-max-turns must be positive')
-    worker_ep = _validate_endpoint(parser, 'pi', args.pi_url, args.pi_model,
-                                   args.pi_context, args.pi_max_tokens, args.pi_timeout)
-    planner_ep, roster = _validate_live_args(parser, args, worker_ep)
+    worker_ep = validate_endpoint(parser, 'pi', args.pi_url, args.pi_model,
+                                  args.pi_context, args.pi_max_tokens, args.pi_timeout)
+    planner_ep, roster = validate_live_args(parser, args, worker_ep)
 
     briefs, used_names = [], set()
     for idx, raw in enumerate(args.brief, 1):
-        text = _load_brief(raw)
+        text = load_brief(raw)
         if not text:
             parser.error('--brief must not be empty')
         briefs.append((_brief_name(raw, idx, used_names), text))
@@ -213,9 +216,10 @@ def main(argv=None):
     check_cmd = args.check.strip() or None if args.check is not None else None
     pairs, emit = [], lambda msg: print(msg, flush=True)
     with ExitStack() as stack:
+        install_sigterm_handler(stack)
         servers = None
         if args.manage_servers:
-            servers, worker_ep, planner_ep = _start_managed_servers(
+            servers, worker_ep, planner_ep = start_managed_servers(
                 stack, worker_ep, planner_ep, args.workers,
                 dspark=not args.no_dspark, log_dir=output / 'server-logs', emit=emit,
             )

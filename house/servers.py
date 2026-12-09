@@ -2,7 +2,6 @@ from dataclasses import dataclass
 import http.client
 import os
 from pathlib import Path
-import signal
 import socket
 import subprocess
 import threading
@@ -10,6 +9,9 @@ import time
 import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
+
+from .llm import normalize_base_url
+from .runtime import REPO_ROOT, is_loopback_url, opener_for_url, read_file_tail, terminate_process_group
 
 
 class ServerError(Exception):
@@ -73,7 +75,7 @@ class ServerManager:
             except BaseException:
                 try:
                     if process is not None:
-                        _terminate(process, spec.stop_timeout)
+                        terminate_process_group(process, spec.stop_timeout)
                 finally:
                     log_file.close()
                 raise
@@ -102,7 +104,7 @@ class ServerManager:
         timeout = self._specs[name].stop_timeout if name in self._specs else 15.0
         self._emit(f'Stopping model server {name} (pid {process.pid})')
         try:
-            _terminate(process, timeout)
+            terminate_process_group(process, timeout)
         finally:
             if log_file is not None:
                 log_file.close()
@@ -142,34 +144,8 @@ class ServerManager:
                 time.sleep(sleep_for)
 
 
-def _terminate(process: subprocess.Popen, timeout: float) -> None:
-    def send(sig):
-        if os.name == 'posix':
-            try:
-                os.killpg(process.pid, sig)
-            except ProcessLookupError:
-                pass
-        else:
-            process.terminate() if sig == signal.SIGTERM else process.kill()
-
-    if process.poll() is None:
-        send(signal.SIGTERM)
-        try:
-            process.wait(timeout=timeout)
-            return
-        except subprocess.TimeoutExpired:
-            send(signal.SIGKILL)
-    process.wait()
-
-
 def _with_log(message: str, path: Path, offset: int, limit: int = 2000) -> str:
-    try:
-        with path.open('rb') as log:
-            size = log.seek(0, os.SEEK_END)
-            log.seek(max(offset, size - limit))
-            tail = log.read().decode('utf-8', errors='replace').strip()
-    except OSError:
-        tail = ''
+    tail = read_file_tail(path, limit, offset=offset)
     return f'{message}\n{tail}' if tail else message
 
 
@@ -224,10 +200,12 @@ def nanbeige_spec(root: Path, *, port: int = 8080, workers: int = 1, context_per
     runtime = root / '.tools/llama-b12110'
     bin_dir = runtime / 'llama-b12110'
     cuda = runtime / 'cudart-llama-b12110-bin-ubuntu-cuda-12.8-x64'
+    server_bin = os.environ.get('HOUSE_WORKER_BIN') or str(bin_dir / 'llama-server')
+    model_path = os.environ.get('HOUSE_WORKER_MODEL') or str(root / 'models/nanbeige/Nanbeige4.2-3B-Q4_K_M.gguf')
     total_context = workers * context_per_slot
     kv = kv_quant if kv_quant is not None else ('q4_0' if total_context > 65536 else None)
     command = [
-        str(bin_dir / 'llama-server'), '-m', str(root / 'models/nanbeige/Nanbeige4.2-3B-Q4_K_M.gguf'),
+        server_bin, '-m', model_path,
         '--alias', model_alias, '--host', '127.0.0.1', '--port', str(port),
         '-ngl', '99', '-c', str(total_context), '-np', str(workers), '-no-kvu', '-fa', 'on',
         *(['-ctk', kv, '-ctv', kv] if kv else []),
@@ -249,13 +227,16 @@ def inkling_spec(root: Path, *, port: int = 8082, context: int = 32768,
     runtime = root / '.tools/llama-unsloth-b12588'
     cuda = root / '.tools/llama-b12110/cudart-llama-b12110-bin-ubuntu-cuda-12.8-x64'
     models = root / 'models/inkling'
+    server_bin = os.environ.get('HOUSE_PLANNER_BIN') or str(runtime / 'llama-server')
+    model_path = os.environ.get('HOUSE_PLANNER_MODEL') or str(models / 'Inkling-2-Mini-UD-Q4_K_XL.gguf')
+    draft_path = os.environ.get('HOUSE_PLANNER_DSPARK') or str(models / 'dspark-Inkling-2-Mini-Q8_0.gguf')
     draft = (
-        ['--model-draft', str(models / 'dspark-Inkling-2-Mini-Q8_0.gguf'),
+        ['--model-draft', draft_path,
          '--spec-type', 'draft-dspark', '--spec-draft-n-max', '3', '--n-gpu-layers-draft', '99']
         if dspark else []
     )
     command = (
-        str(runtime / 'llama-server'), '-m', str(models / 'Inkling-2-Mini-UD-Q4_K_XL.gguf'),
+        server_bin, '-m', model_path,
         *draft, '--jinja', '-ngl', '99', '-c', str(context), '-np', '1',
         '-fa', 'on', '-ctk', kv_cache, '-ctv', kv_cache, '--fit', 'off',
         '--temp', '1.0', '--top-p', '1.0', '--top-k', '0', '--min-p', '0.0',
@@ -266,3 +247,62 @@ def inkling_spec(root: Path, *, port: int = 8082, context: int = 32768,
         name='inkling', command=command, base_url=f'http://127.0.0.1:{port}',
         model=model_alias, env={'LD_LIBRARY_PATH': _ld_library_path(runtime, cuda)}, cwd=root,
     )
+
+
+def probe_health(url: str, timeout: float = 0.5) -> dict:
+    """Probe an OpenAI-compatible server's /health endpoint and detect loopback port use."""
+    try:
+        normalized = normalize_base_url(url)
+    except ValueError as error:
+        return {'url': url, 'healthy': False, 'port_in_use': False, 'error': str(error)}
+    parts = urlsplit(normalized)
+    health_url = f'{parts.scheme}://{parts.netloc}/health'
+    port = parts.port or (443 if parts.scheme == 'https' else 80)
+    host = parts.hostname or ''
+    opener = opener_for_url(normalized) or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(health_url, timeout=timeout) as resp:
+            return {
+                'url': normalized,
+                'health_url': health_url,
+                'healthy': resp.status == 200,
+                'port_in_use': True,
+                'status': resp.status,
+            }
+    except urllib.error.HTTPError as error:
+        code = error.code
+        error.close()
+        return {'url': normalized, 'health_url': health_url, 'healthy': False, 'port_in_use': True, 'status': code}
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
+        port_in_use = False
+        if is_loopback_url(normalized):
+            bind_host = '127.0.0.1' if host == 'localhost' else host
+            port_in_use = not is_loopback_port_available(port, bind_host)
+        return {
+            'url': normalized,
+            'health_url': health_url,
+            'healthy': False,
+            'port_in_use': port_in_use,
+            'error': str(error),
+        }
+
+
+def local_server_readiness(repo_root: Path = REPO_ROOT) -> dict[str, bool]:
+    """Check whether local worker/planner binaries and GGUF weights exist for --manage-servers."""
+    worker_spec = nanbeige_spec(repo_root)
+    planner_spec = inkling_spec(repo_root, dspark=True)
+    worker_bin = Path(worker_spec.command[0])
+    worker_model = Path(worker_spec.command[2])
+    planner_bin = Path(planner_spec.command[0])
+    planner_model = Path(planner_spec.command[2])
+    dspark_idx = planner_spec.command.index('--model-draft')
+    dspark_model = Path(planner_spec.command[dspark_idx + 1])
+    worker_ready = worker_bin.is_file() and worker_model.is_file()
+    planner_ready = planner_bin.is_file() and planner_model.is_file()
+    dspark_ready = dspark_model.is_file()
+    return {
+        'worker_ready': worker_ready,
+        'planner_ready': planner_ready,
+        'dspark_ready': dspark_ready,
+        'can_manage_servers': worker_ready and planner_ready,
+    }

@@ -6,6 +6,8 @@ import shutil
 import stat
 import subprocess
 
+from .runtime import truncate_text
+
 _TRUNCATED = '\n...[truncated]'
 _SKIP_NAMES = frozenset({'.git', '__pycache__'})
 _CACHE_EXCLUDES = '__pycache__/\n*.py[cod]\n.pytest_cache/\n.mypy_cache/\n'
@@ -55,8 +57,8 @@ class Workspace:
     def _git(directory, *args, check=True):
         return subprocess.run(['git', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
                                '-C', str(directory), *args],
-                              text=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, check=check)
+                              text=True, encoding='utf-8', errors='replace',
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=check)
 
     def _new_worktree(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -187,13 +189,7 @@ class Workspace:
 
 
 def _bound_text(text: str, max_chars: int) -> str:
-    if max_chars <= 0:
-        return ''
-    if len(text) <= max_chars:
-        return text
-    if max_chars <= len(_TRUNCATED):
-        return text[:max_chars]
-    return text[:max_chars - len(_TRUNCATED)] + _TRUNCATED
+    return truncate_text(text, max_chars, suffix=_TRUNCATED)
 
 
 def _truncate_utf8(text: str, limit: int) -> str:

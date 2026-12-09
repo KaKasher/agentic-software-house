@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-DEFAULT_ROSTER = Path(__file__).resolve().parents[1] / 'config' / 'agents.json'
+from .runtime import REPO_ROOT, require_nonempty_str
+
+DEFAULT_ROSTER = REPO_ROOT / 'config' / 'agents.json'
 VALID_ROLES = frozenset({'worker', 'team_lead', 'final_reviewer'})
 
 
@@ -100,10 +102,7 @@ class Roster:
 
 
 def _require_str(raw: dict, field: str, index: int) -> str:
-    value = raw.get(field)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f'roster profile {index} field {field!r} must be a non-empty string')
-    return value.strip()
+    return require_nonempty_str(raw.get(field), f'roster profile {index} field {field!r}')
 
 
 def _parse_str_tuple(raw: object, field: str, agent_id: str) -> tuple[str, ...]:

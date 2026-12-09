@@ -1,12 +1,16 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Iterable, Protocol, runtime_checkable
 
-from .workspace import GitConflict
+from .runtime import is_strict_int
+from .workspace import GitConflict, Workspace
 
 
 class WorkerFailure(Exception):
-    pass
+    def __init__(self, message: str = '', *, attempt=None):
+        self.attempt = attempt
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,13 @@ class Finding:
     message: str
 
 
+@dataclass(frozen=True)
+class EscalationDecision:
+    action: str
+    new_owner: str | None = None
+    message: str | None = None
+
+
 @dataclass
 class Result:
     success: bool
@@ -34,7 +45,194 @@ class Result:
     findings: list[Finding] = field(default_factory=list)
 
 
-def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=print):
+@runtime_checkable
+class TaskBackend(Protocol):
+    def plan(self, brief: str) -> Iterable[Task]: ...
+    def work(self, task: Task, path: Path, feedback: list[str]) -> object: ...
+    def check(self, candidate: Path) -> Iterable[Finding]: ...
+    def review(self, brief: str, candidate: Path) -> Iterable[Finding]: ...
+
+
+def validate_and_order_tasks(
+    tasks: Iterable[Task],
+) -> tuple[dict[str, Task], list[str], dict[str, set[str]]]:
+    """Validate task IDs/dependencies and return (by_id, topological_order, ancestors)."""
+    task_list = list(tasks)
+    if not task_list:
+        raise ValueError('plan must contain at least one task')
+    by_id: dict[str, Task] = {}
+    for task in task_list:
+        if not isinstance(task.id, str) or not task.id.strip() or task.id in by_id:
+            raise ValueError(f'invalid or duplicate task ID: {task.id!r}')
+        if not is_strict_int(task.context_k) or not 0 < task.context_k <= 256:
+            raise ValueError(f'invalid context size for {task.id}')
+        by_id[task.id] = task
+    for task in task_list:
+        if any(dep not in by_id for dep in task.depends_on):
+            raise ValueError(f'unknown dependency for {task.id}')
+
+    order: list[str] = []
+    remaining = set(by_id)
+    while remaining:
+        ready = [
+            task.id for task in task_list
+            if task.id in remaining and all(dep in order for dep in task.depends_on)
+        ]
+        if not ready:
+            raise ValueError('task dependencies contain a cycle')
+        order.extend(ready)
+        remaining.difference_update(ready)
+
+    ancestors: dict[str, set[str]] = {}
+    for task_id in order:
+        deps = set(by_id[task_id].depends_on)
+        for dep in by_id[task_id].depends_on:
+            deps.update(ancestors[dep])
+        ancestors[task_id] = deps
+    return by_id, order, ancestors
+
+
+def _select_batch(
+    order: list[str],
+    pending: set[str],
+    done: set[str],
+    by_id: dict[str, Task],
+    workers: int,
+    live_context: int | None,
+    emit,
+) -> list[str]:
+    ready = [
+        task_id for task_id in order
+        if task_id in pending and all(dep in done for dep in by_id[task_id].depends_on)
+    ]
+    if live_context is None:
+        batch: list[str] = []
+        largest = 0
+        for task_id in ready:
+            size = max(largest, by_id[task_id].context_k)
+            if len(batch) < workers and (len(batch) + 1) * size <= 256:
+                batch.append(task_id)
+                largest = size
+        if batch:
+            emit(f'Worker layout: {len(batch)} x {256 // len(batch)}K')
+    else:
+        batch = ready[:workers]
+        emit(f'Pi worker batch: {len(batch)} x {live_context} tokens')
+    if not batch:
+        raise RuntimeError('no runnable tasks')
+    return batch
+
+
+def _execute_batch(
+    backend,
+    batch: list[str],
+    by_id: dict[str, Task],
+    paths: dict[str, Path],
+    feedback: dict[str, list[str]],
+    emit,
+) -> list[Finding]:
+    failures: list[Finding] = []
+    pool = ThreadPoolExecutor(max_workers=len(batch))
+    try:
+        futures = {
+            task_id: pool.submit(backend.work, by_id[task_id], paths[task_id], feedback[task_id])
+            for task_id in batch
+        }
+        for task_id in batch:
+            try:
+                futures[task_id].result()
+            except WorkerFailure as error:
+                failures.append(Finding(task_id, str(error)))
+                emit(f'Worker failed for {task_id}: {error}')
+    except BaseException:
+        abort = getattr(backend, 'abort', None)
+        if abort is not None:
+            abort()
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+    return failures
+
+
+def _commit_tasks(
+    task_ids: Iterable[str],
+    workspace: Workspace,
+    commits: dict[str, str],
+    pending: set[str],
+    done: set[str],
+    on_task_committed,
+    emit,
+) -> None:
+    for task_id in task_ids:
+        commits[task_id] = workspace.commit_task(task_id)
+        if on_task_committed is not None:
+            on_task_committed(task_id, commits[task_id])
+        emit(f'Completed {task_id}')
+        pending.discard(task_id)
+        done.add(task_id)
+
+
+def _normalize_decision(raw) -> EscalationDecision | None:
+    if isinstance(raw, EscalationDecision):
+        return raw if raw.action in ('clarify', 'reassign') else None
+    if isinstance(raw, dict) and raw.get('action') in ('clarify', 'reassign'):
+        return EscalationDecision(
+            action=raw['action'],
+            new_owner=raw.get('new_owner'),
+            message=raw.get('message'),
+        )
+    return None
+
+
+def _handle_batch_failures(
+    *,
+    brief: str,
+    round_number: int,
+    max_rounds: int,
+    batch: list[str],
+    failures: list[Finding],
+    escalate,
+    escalated: set[str],
+    by_id: dict[str, Task],
+    workspace: Workspace,
+    commits: dict[str, str],
+    pending: set[str],
+    done: set[str],
+    on_task_committed,
+    emit,
+) -> list[Finding] | None:
+    decisions: list[tuple[Finding, EscalationDecision]] = []
+    if (escalate is not None and round_number < max_rounds
+            and all(f.task_id not in escalated for f in failures)):
+        raw_decisions = [
+            (f, _normalize_decision(escalate(brief, by_id[f.task_id], f.message, round_number)))
+            for f in failures
+        ]
+        if all(d is not None for _, d in raw_decisions):
+            decisions = [(f, d) for f, d in raw_decisions if d is not None]
+    if not decisions:
+        return None
+    failed_ids = {f.task_id for f in failures}
+    _commit_tasks(
+        (tid for tid in batch if tid not in failed_ids),
+        workspace, commits, pending, done, on_task_committed, emit,
+    )
+    escalation_findings: list[Finding] = []
+    for failure, decision in decisions:
+        new_owner = decision.new_owner
+        if decision.action == 'reassign' and isinstance(new_owner, str) and new_owner.strip():
+            by_id[failure.task_id] = replace(by_id[failure.task_id], owner=new_owner.strip())
+        escalated.add(failure.task_id)
+        msg = decision.message
+        text = msg.strip() if isinstance(msg, str) and msg.strip() else failure.message
+        escalation_findings.append(Finding(failure.task_id, text))
+        emit(f'Escalated {failure.task_id}: {decision.action}')
+    return escalation_findings
+
+
+def run_project(brief: str, backend, workspace: Workspace, max_rounds: int = 3,
+                max_workers: int = 4, emit=print) -> Result:
     if max_rounds < 1 or max_workers < 1:
         raise ValueError('max_rounds and max_workers must be positive')
     if not brief.strip():
@@ -42,42 +240,13 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
     before_phase = getattr(backend, 'before_phase', None)
     if before_phase is not None:
         before_phase('plan')
-    tasks = list(backend.plan(brief))
-    if not tasks:
-        raise ValueError('plan must contain at least one task')
-    by_id = {}
-    for task in tasks:
-        if not isinstance(task.id, str) or not task.id.strip() or task.id in by_id:
-            raise ValueError(f'invalid or duplicate task ID: {task.id!r}')
-        if not isinstance(task.context_k, int) or not 0 < task.context_k <= 256:
-            raise ValueError(f'invalid context size for {task.id}')
-        by_id[task.id] = task
-    for task in tasks:
-        if any(dep not in by_id for dep in task.depends_on):
-            raise ValueError(f'unknown dependency for {task.id}')
+    by_id, order, ancestors = validate_and_order_tasks(backend.plan(brief))
 
-    order = []
-    remaining = set(by_id)
-    while remaining:
-        ready = [task.id for task in tasks if task.id in remaining and
-                 all(dep in order for dep in task.depends_on)]
-        if not ready:
-            raise ValueError('task dependencies contain a cycle')
-        order.extend(ready)
-        remaining.difference_update(ready)
-
-    ancestors = {}
-    for task_id in order:
-        deps = set(by_id[task_id].depends_on)
-        for dep in by_id[task_id].depends_on:
-            deps.update(ancestors[dep])
-        ancestors[task_id] = deps
-
-    commits = {}
+    commits: dict[str, str] = {}
     pending = set(order)
-    feedback = {task_id: [] for task_id in order}
-    findings = []
-    candidate_commit = None
+    feedback: dict[str, list[str]] = {task_id: [] for task_id in order}
+    findings: list[Finding] = []
+    candidate_commit: str | None = None
     workers = min(max_workers, 4)
     live_context = getattr(backend, 'context_window', None)
     if live_context is not None:
@@ -89,35 +258,21 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
     escalate = getattr(backend, 'escalate', None)
     on_batch = getattr(backend, 'on_batch', None)
     escalated: set[str] = set()
+
     for round_number in range(1, max_rounds + 1):
         if on_round is not None:
             on_round(round_number)
         emit(f'Round {round_number}: working on {len(pending)} task(s)')
         round_tasks = [task_id for task_id in order if task_id in pending]
         done = set(order) - pending
-        dependency_conflict = None
-        escalation_findings = []
+        dependency_conflict: GitConflict | None = None
+        escalation_findings: list[Finding] = []
         if before_phase is not None:
             before_phase('work')
+
         while pending:
-            ready = [task_id for task_id in order if task_id in pending and
-                     all(dep in done for dep in by_id[task_id].depends_on)]
-            if live_context is None:
-                batch = []
-                largest = 0
-                for task_id in ready:
-                    size = max(largest, by_id[task_id].context_k)
-                    if len(batch) < workers and (len(batch) + 1) * size <= 256:
-                        batch.append(task_id)
-                        largest = size
-                if batch:
-                    emit(f'Worker layout: {len(batch)} x {256 // len(batch)}K')
-            else:
-                batch = ready[:workers]
-                emit(f'Pi worker batch: {len(batch)} x {live_context} tokens')
-            if not batch:
-                raise RuntimeError('no runnable tasks')
-            paths = {}
+            batch = _select_batch(order, pending, done, by_id, workers, live_context, emit)
+            paths: dict[str, Path] = {}
             for task_id in batch:
                 deps = [(dep, commits[dep]) for dep in order if dep in ancestors[task_id]]
                 try:
@@ -130,72 +285,26 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
                 break
             if on_batch is not None:
                 on_batch(list(batch), [tid for tid in order if tid in pending and tid not in batch])
-            failures = []
-            pool = ThreadPoolExecutor(max_workers=len(batch))
-            try:
-                futures = {task_id: pool.submit(backend.work, by_id[task_id],
-                                                paths[task_id], feedback[task_id])
-                           for task_id in batch}
-                for task_id in batch:
-                    try:
-                        futures[task_id].result()
-                    except WorkerFailure as error:
-                        failures.append(Finding(task_id, str(error)))
-                        emit(f'Worker failed for {task_id}: {error}')
-            except BaseException:
-                abort = getattr(backend, 'abort', None)
-                if abort is not None:
-                    abort()
-                pool.shutdown(wait=True, cancel_futures=True)
-                raise
-            else:
-                pool.shutdown(wait=True)
+
+            failures = _execute_batch(backend, batch, by_id, paths, feedback, emit)
             if failures:
-                decisions = []
-                if (escalate is not None and round_number < max_rounds
-                        and all(f.task_id not in escalated for f in failures)):
-                    decisions = [
-                        (f, escalate(brief, by_id[f.task_id], f.message, round_number))
-                        for f in failures
-                    ]
-                if decisions and all(
-                    isinstance(d, dict) and d.get('action') in ('clarify', 'reassign')
-                    for _, d in decisions
-                ):
-                    failed_ids = {f.task_id for f in failures}
-                    for task_id in batch:
-                        if task_id not in failed_ids:
-                            commits[task_id] = workspace.commit_task(task_id)
-                            if on_task_committed is not None:
-                                on_task_committed(task_id, commits[task_id])
-                            emit(f'Completed {task_id}')
-                            pending.discard(task_id)
-                            done.add(task_id)
-                    for failure, decision in decisions:
-                        action = decision['action']
-                        new_owner = decision.get('new_owner')
-                        if action == 'reassign' and isinstance(new_owner, str) and new_owner.strip():
-                            by_id[failure.task_id] = replace(by_id[failure.task_id], owner=new_owner.strip())
-                        escalated.add(failure.task_id)
-                        msg = decision.get('message')
-                        text = msg.strip() if isinstance(msg, str) and msg.strip() else failure.message
-                        escalation_findings.append(Finding(failure.task_id, text))
-                        emit(f'Escalated {failure.task_id}: {action}')
+                escalation_findings = _handle_batch_failures(
+                    brief=brief, round_number=round_number, max_rounds=max_rounds,
+                    batch=batch, failures=failures, escalate=escalate, escalated=escalated,
+                    by_id=by_id, workspace=workspace, commits=commits, pending=pending,
+                    done=done, on_task_committed=on_task_committed, emit=emit,
+                ) or []
+                if escalation_findings:
                     break
                 return Result(False, 'worker_failed', round_number, workspace.candidate,
                               candidate_commit, failures)
-            for task_id in batch:
-                commits[task_id] = workspace.commit_task(task_id)
-                if on_task_committed is not None:
-                    on_task_committed(task_id, commits[task_id])
-                emit(f'Completed {task_id}')
-            pending.difference_update(batch)
-            done.update(batch)
+
+            _commit_tasks(batch, workspace, commits, pending, done, on_task_committed, emit)
 
         if escalation_findings:
             findings = escalation_findings
         else:
-            peer_findings = []
+            peer_findings: list[Finding] = []
             if dependency_conflict is None and peer_review is not None:
                 emit(f'Running peer review on {len(round_tasks)} task(s)')
                 if before_phase is not None:
@@ -210,12 +319,12 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
                     if dependency_conflict is not None:
                         raise dependency_conflict
                     emit('Merging worker commits')
-                    candidate_commit = workspace.integrate([(task_id, commits[task_id])
-                                                             for task_id in order], resolve=resolver)
+                    candidate_commit = workspace.integrate(
+                        [(task_id, commits[task_id]) for task_id in order], resolve=resolver,
+                    )
                 except GitConflict as conflict:
                     candidate_commit = None
-                    findings = [Finding(conflict.task_id,
-                                        str(conflict) + '\n' + conflict.diff)]
+                    findings = [Finding(conflict.task_id, str(conflict) + '\n' + conflict.diff)]
                     emit(f'Integration conflict in {conflict.task_id}')
                 else:
                     emit('Running acceptance tests')
@@ -241,9 +350,10 @@ def run_project(brief, backend, workspace, max_rounds=3, max_workers=4, emit=pri
             if ancestors[task_id] & affected:
                 affected.add(task_id)
         pending = affected
-        feedback = {task_id: [finding.message for finding in findings
-                              if finding.task_id == task_id]
-                    for task_id in order}
+        feedback = {
+            task_id: [finding.message for finding in findings if finding.task_id == task_id]
+            for task_id in order
+        }
         emit('Retrying: ' + ', '.join(task_id for task_id in order if task_id in pending))
 
     emit('Project stopped after maximum rounds')

@@ -5,9 +5,17 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from .runtime import opener_for_url
+
 
 class LLMError(Exception):
     pass
+
+
+class LLMHTTPError(LLMError):
+    def __init__(self, status_code: int, message: str):
+        self.status_code = status_code
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
@@ -35,7 +43,7 @@ def normalize_base_url(value: str) -> str:
     return f'{url.scheme}://{netloc}{path or "/v1"}'
 
 
-def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[dict, str | None]:
+def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[dict, str | None, dict | None]:
     url = f'{normalize_base_url(endpoint.base_url)}/chat/completions'
     request = Request(
         url,
@@ -43,8 +51,10 @@ def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[di
         headers={'Content-Type': 'application/json', 'Authorization': 'Bearer local'},
         method='POST',
     )
+    opener = opener_for_url(url)
+    open_fn = opener.open if opener is not None else urlopen
     try:
-        with (urlopen(request, timeout=endpoint.timeout) if endpoint.timeout is not None else urlopen(request)) as response:
+        with (open_fn(request, timeout=endpoint.timeout) if endpoint.timeout is not None else open_fn(request)) as response:
             raw = response.read()
     except HTTPError as error:
         try:
@@ -53,7 +63,7 @@ def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[di
             body = ''
         finally:
             error.close()
-        raise LLMError(f'HTTP {error.code} from {url}: {body or error.reason}') from error
+        raise LLMHTTPError(error.code, f'HTTP {error.code} from {url}: {body or error.reason}') from error
     except (URLError, HTTPException, OSError) as error:
         detail = error.reason if isinstance(error, URLError) else error
         raise LLMError(f'Request to {url} failed: {detail}') from error
@@ -116,19 +126,18 @@ def _extract_json_object(content: str, finish_reason: str | None) -> dict:
     text = content.strip()
     try:
         return _parse_json_object(text, finish_reason)
-    except LLMError:
-        pass
-    decoder = json.JSONDecoder()
-    for index, ch in enumerate(text):
-        if ch != '{':
-            continue
-        try:
-            obj, _ = decoder.raw_decode(text, index)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            return obj
-    return _parse_json_object(text, finish_reason)
+    except LLMError as first_error:
+        decoder = json.JSONDecoder()
+        for index, ch in enumerate(text):
+            if ch != '{':
+                continue
+            try:
+                obj, _ = decoder.raw_decode(text, index)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                return obj
+        raise first_error
 
 
 def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
@@ -157,7 +166,7 @@ def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
             content = _require_content(message, finish_reason)
             parsed = _parse_json_object(content, finish_reason)
         except LLMError as error:
-            if message is not None or 'HTTP 400' not in str(error):
+            if message is not None or not (isinstance(error, LLMHTTPError) and error.status_code == 400):
                 raise
             # Some llama.cpp chat templates (e.g. Nanbeige) reject json_schema grammars with HTTP 400;
             # fall back to forced single-tool calling with the same JSON schema.

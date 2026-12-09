@@ -1,11 +1,11 @@
-from pathlib import Path
 import subprocess
 import sys
 
 from .orchestrator import Finding, Task
+from .pi import PiRunner
+from .runtime import REPO_ROOT
 
-
-EXAMPLE = Path(__file__).resolve().parents[1] / 'examples' / 'checkout'
+EXAMPLE = REPO_ROOT / 'examples' / 'checkout'
 BRIEF = 'Build a tiny checkout that adds a fee to nonempty orders and formats a receipt.'
 
 PRICING = '''def total(prices):
@@ -46,10 +46,14 @@ class CheckoutDemo:
         (path / f'{task.id}.py').write_text(code, encoding='utf-8')
 
     def check(self, path):
-        checks = subprocess.run(
-            [sys.executable, '-I', '-B', str(EXAMPLE / 'acceptance.py'), str(path), '-v'],
-            capture_output=True, text=True, check=False,
-        )
+        try:
+            checks = subprocess.run(
+                [sys.executable, '-I', '-B', str(EXAMPLE / 'acceptance.py'), str(path), '-v'],
+                capture_output=True, text=True, encoding='utf-8', errors='replace',
+                timeout=60, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return [Finding('receipt', 'Acceptance tests timed out.')]
         if checks.returncode == 0:
             return []
         for test, owner in (
@@ -60,7 +64,29 @@ class CheckoutDemo:
         return [Finding('receipt', checks.stderr.strip() or 'Acceptance tests failed.')]
 
     def review(self, brief, path):
+        receipt_path = path / 'receipt.py'
+        if not receipt_path.is_file():
+            return [Finding('receipt', 'Implement receipt(prices) in receipt.py.')]
         expected = 'from pricing import total'
-        if expected not in (path / 'receipt.py').read_text(encoding='utf-8'):
+        if expected not in receipt_path.read_text(encoding='utf-8', errors='replace'):
             return [Finding('receipt', 'Use the shared pricing function.')]
         return []
+
+
+class PiCheckout(CheckoutDemo):
+    def __init__(self, config, output, *, resume=True, max_turns=None,
+                 allow_exec=True, exec_timeout=None):
+        super().__init__()
+        self.runner = PiRunner(config, output, resume=resume, max_turns=max_turns,
+                               allow_exec=allow_exec, exec_timeout=exec_timeout)
+        self.config = config
+        self.context_window = config.context_window
+        self.logs = self.runner.logs
+        self.attempts = self.runner.attempts
+        self.sessions = self.runner.sessions
+
+    def abort(self) -> None:
+        self.runner.abort()
+
+    def work(self, task, path, feedback):
+        self.runner.run(task, path, feedback)

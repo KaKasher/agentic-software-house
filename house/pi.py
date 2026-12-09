@@ -1,26 +1,23 @@
 import json
 import os
-import signal
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 import time
 
-from .demo import CheckoutDemo
+from .llm import Endpoint
 from .orchestrator import WorkerFailure
+from .runtime import (
+    REPO_ROOT,
+    is_strict_int,
+    read_file_tail,
+    terminate_process_group,
+    terminate_process_groups,
+)
 
-
-PI_WORKER = Path(__file__).resolve().parents[1] / 'harness' / 'pi' / 'worker.mjs'
-
-
-@dataclass(frozen=True)
-class PiConfig:
-    base_url: str
-    model: str
-    context_window: int
-    max_tokens: int
-    timeout: float | None = None
+PI_WORKER = REPO_ROOT / 'harness' / 'pi' / 'worker.mjs'
+PiConfig = Endpoint
 
 
 @dataclass
@@ -66,31 +63,7 @@ class PiRunner:
         with self._proc_lock:
             self._aborted = True
             procs = list(self._active_procs)
-        if not procs:
-            return
-        for proc in procs:
-            if proc.poll() is not None:
-                continue
-            if os.name == 'posix':
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            else:
-                proc.terminate()
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and any(p.poll() is None for p in procs):
-            time.sleep(0.05)
-        for proc in procs:
-            if proc.poll() is not None:
-                continue
-            if os.name == 'posix':
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            else:
-                proc.kill()
+        terminate_process_groups(procs, timeout=2.0)
 
     def run(self, task, path, feedback, *, system_prompt: str | None = None,
             agent_id: str | None = None, office_url: str | None = None,
@@ -168,18 +141,16 @@ class PiRunner:
             return attempt
 
         attempt.status = 'failed'
-        diagnostic = _stderr_tail(stderr)
+        diagnostic = read_file_tail(stderr)
         detail = f'{attempt.error}\n{diagnostic}' if diagnostic else attempt.error
-        failure = WorkerFailure(f'{detail}\nWorker logs: {stdout}, {stderr}')
-        failure.attempt = attempt
-        raise failure
+        raise WorkerFailure(f'{detail}\nWorker logs: {stdout}, {stderr}', attempt=attempt)
 
-    def _record_result(self, attempt, result):
+    def _record_result(self, attempt: PiAttempt, result: dict) -> None:
         turns = result.get('turns')
-        if isinstance(turns, int) and not isinstance(turns, bool):
+        if is_strict_int(turns):
             attempt.turns = turns
         redirects = result.get('loop_redirects')
-        if isinstance(redirects, int) and not isinstance(redirects, bool):
+        if is_strict_int(redirects):
             attempt.loop_redirects = redirects
         handoff = result.get('handoff')
         if isinstance(handoff, str) and handoff:
@@ -189,7 +160,7 @@ class PiRunner:
             attempt.usage = usage
         context_tokens = result.get('context_tokens')
         oversized = (
-            isinstance(context_tokens, int) and not isinstance(context_tokens, bool)
+            is_strict_int(context_tokens)
             and context_tokens >= int(self.config.context_window * 0.6)
         )
         session_file = result.get('session_file')
@@ -202,7 +173,7 @@ class PiRunner:
                     else:
                         self.sessions[attempt.task_id] = session_file
 
-    def _run_worker(self, path, request, stdout, stderr):
+    def _run_worker(self, path: Path, request: dict, stdout: Path, stderr: Path):
         with self._proc_lock:
             if self._aborted:
                 raise OSError('Pi worker aborted')
@@ -218,13 +189,7 @@ class PiRunner:
                     else:
                         self._active_procs.add(process)
                 if aborted_at_start:
-                    if os.name == 'posix':
-                        try:
-                            os.killpg(process.pid, signal.SIGTERM)
-                        except ProcessLookupError:
-                            pass
-                    else:
-                        process.terminate()
+                    terminate_process_group(process, timeout=2.0)
                     raise OSError('Pi worker aborted')
                 try:
                     process.communicate(
@@ -232,38 +197,12 @@ class PiRunner:
                         timeout=self.config.timeout,
                     )
                 except subprocess.TimeoutExpired:
-                    if os.name == 'posix':
-                        try:
-                            os.killpg(process.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    else:
-                        process.kill()
-                    process.wait()
+                    terminate_process_group(process, timeout=0.5)
                     raise
                 finally:
                     with self._proc_lock:
                         self._active_procs.discard(process)
                 return process.returncode
-
-
-class PiCheckout(CheckoutDemo):
-    def __init__(self, config, output, *, resume=True, max_turns=None,
-                 allow_exec=True, exec_timeout=None):
-        super().__init__()
-        self.runner = PiRunner(config, output, resume=resume, max_turns=max_turns,
-                               allow_exec=allow_exec, exec_timeout=exec_timeout)
-        self.config = config
-        self.context_window = config.context_window
-        self.logs = self.runner.logs
-        self.attempts = self.runner.attempts
-        self.sessions = self.runner.sessions
-
-    def abort(self) -> None:
-        self.runner.abort()
-
-    def work(self, task, path, feedback):
-        self.runner.run(task, path, feedback)
 
 
 def _parse_usage(raw):
@@ -272,13 +211,13 @@ def _parse_usage(raw):
     usage = {}
     for key in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
         value = raw.get(key)
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        if not is_strict_int(value) or value < 0:
             return None
         usage[key] = value
     return usage
 
 
-def _read_result(stdout):
+def _read_result(stdout: Path) -> dict:
     result = None
     with stdout.open(encoding='utf-8') as lines:
         for line_number, line in enumerate(lines, 1):
@@ -297,11 +236,8 @@ def _read_result(stdout):
     return result
 
 
-def _stderr_tail(stderr):
-    try:
-        with stderr.open('rb') as log:
-            size = log.seek(0, os.SEEK_END)
-            log.seek(max(0, size - 2000))
-            return log.read().decode('utf-8', errors='replace').strip()
-    except OSError:
-        return ''
+def __getattr__(name: str):
+    if name == 'PiCheckout':
+        from .demo import PiCheckout
+        return PiCheckout
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
