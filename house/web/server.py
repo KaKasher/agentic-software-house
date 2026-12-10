@@ -15,7 +15,7 @@ from .sse import stream_run_sse
 from .static import serve_static
 
 DEFAULT_RUNS_DIR = REPO_ROOT / 'runs'
-DEFAULT_PROJECTS_DIR = REPO_ROOT / 'projects'
+DEFAULT_PROJECTS_DIR = REPO_ROOT / 'briefs'
 DEFAULT_STATIC_DIR = REPO_ROOT / 'web' / 'dist'
 FALLBACK_ASSETS_DIR = REPO_ROOT / 'web' / 'assets'
 

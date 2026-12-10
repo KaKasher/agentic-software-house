@@ -180,7 +180,7 @@ class RunManager:
                         break
                 projects.append({
                     'id': md_path.stem,
-                    'path': f'projects/{md_path.name}',
+                    'path': f'briefs/{md_path.name}',
                     'title': title,
                     'brief': content,
                     'default_check': None,

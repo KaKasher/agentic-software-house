@@ -27,7 +27,7 @@ def running_web_server(root: Path, *, seed_roster: bool = True, repo_root: Path 
     if seed_roster:
         shutil.copy2(DEFAULT_ROSTER, roster_path)
     memory_path = runs_dir / 'memory.jsonl'
-    projects_dir = root / 'projects'
+    projects_dir = root / 'briefs'
     projects_dir.mkdir(parents=True, exist_ok=True)
     (projects_dir / 'sample-proj.md').write_text('# Sample Project\n\nBuild a cool CLI.\n', encoding='utf-8')
     static_dir = root / 'static'
@@ -420,6 +420,7 @@ class WebServerTests(unittest.TestCase):
                 self.assertEqual(st_proj, 200)
                 self.assertEqual(proj['projects'][0]['id'], 'checkout')
                 self.assertEqual(proj['projects'][1]['id'], 'sample-proj')
+                self.assertEqual(proj['projects'][1]['path'], 'briefs/sample-proj.md')
 
                 p1, p2 = free_port(), free_port()
                 st_srv, srv = http_json(f'{base_url}/api/servers/status?pi_url=http://127.0.0.1:{p1}&planner_url=http://127.0.0.1:{p2}')

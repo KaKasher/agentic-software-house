@@ -15,7 +15,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--runs', type=Path, default=DEFAULT_RUNS_DIR, help='Runs directory (default: runs)')
     parser.add_argument('--roster', type=Path, default=DEFAULT_ROSTER, help='Roster JSON file (default: config/agents.json)')
     parser.add_argument('--memory', type=Path, default=DEFAULT_MEMORY_PATH, help='Default memory journal path')
-    parser.add_argument('--projects', type=Path, default=DEFAULT_PROJECTS_DIR, help='Projects briefs directory')
+    parser.add_argument('--projects', type=Path, default=DEFAULT_PROJECTS_DIR, help='Project briefs directory (default: briefs)')
     parser.add_argument('--static', type=Path, default=DEFAULT_STATIC_DIR, help='Static web bundle directory')
     args = parser.parse_args(argv)
 
