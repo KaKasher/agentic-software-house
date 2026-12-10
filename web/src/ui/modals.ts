@@ -16,8 +16,9 @@ import {
   type RunsBrowserHandle,
   renderRunsBrowserView,
 } from './modals/runsBrowserView';
+import { mountSystemMonitor } from './modals/systemMonitorView';
 
-export type ModalKind = 'runs' | 'launch' | 'roster' | null;
+export type ModalKind = 'runs' | 'launch' | 'roster' | 'system' | null;
 
 export interface ModalsCallbacks {
   onSelectRun: (runId: string) => void;
@@ -47,6 +48,7 @@ export class StudioModals {
   private browseSubtabBtn: HTMLButtonElement | null = null;
   private activeRunsHandle: RunsBrowserHandle | null = null;
   private activeLaunchHandle: LaunchRunViewHandle | null = null;
+  private stopSystemMonitor: (() => void) | null = null;
 
   constructor(mountEl: HTMLElement, api: StudioApiClient, callbacks: ModalsCallbacks) {
     this.api = api;
@@ -62,6 +64,8 @@ export class StudioModals {
     this.modalEl = el('div', 'studio-modal');
     const header = el('div', 'modal-header');
     this.titleEl = el('h2', 'modal-title', 'Studio');
+    this.titleEl.id = 'studio-modal-title';
+    this.backdropEl.setAttribute('aria-labelledby', this.titleEl.id);
     const closeBtn = el('button', 'tactile-btn inspector-close', '×');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Close modal');
@@ -81,6 +85,8 @@ export class StudioModals {
   }
 
   close(): void {
+    this.stopSystemMonitor?.();
+    this.stopSystemMonitor = null;
     this.activeKind = null;
     this.activeRunsHandle = null;
     this.activeLaunchHandle = null;
@@ -94,12 +100,20 @@ export class StudioModals {
   }
 
   async open(kind: Exclude<ModalKind, null>): Promise<void> {
+    this.stopSystemMonitor?.();
+    this.stopSystemMonitor = null;
     this.activeKind = kind;
     this.runsSearch = '';
     this.rosterBanner = null;
     this.backdropEl.classList.add('is-open');
+    this.modalEl.classList.toggle('is-system', kind === 'system');
 
-    if (kind === 'runs' || kind === 'launch') {
+    if (kind === 'system') {
+      this.titleEl.textContent = 'System Monitor';
+      this.subtabsEl.replaceChildren();
+      this.footerEl.replaceChildren();
+      this.stopSystemMonitor = mountSystemMonitor(this.bodyEl, this.api);
+    } else if (kind === 'runs' || kind === 'launch') {
       this.renderRunsOrLaunch();
       void this.refreshRunsAndProjects();
     } else if (kind === 'roster') {

@@ -117,11 +117,17 @@ async function runTask(request, status) {
     });
 
     let lastMessage;
+    let generationTokensPerSecond;
+    session.agent.onProviderStreamEvent = (chunk) => {
+      const rate = chunk?.timings?.predicted_per_second;
+      if (Number.isFinite(rate) && rate > 0) generationTokensPerSecond = rate;
+    };
     let reachedTurnLimit = false;
     const guard = new LoopGuard();
     session.subscribe((event) => {
       if (reachedTurnLimit || status.handoff) return;
       if (event.type === 'turn_start') {
+        generationTokensPerSecond = undefined;
         guard.onTurnStart();
         return;
       }
@@ -144,7 +150,7 @@ async function runTask(request, status) {
       lastMessage = event.message;
       status.turns += 1;
       status.stop_reason = lastMessage.stopReason;
-      const { usage, stopReason, errorMessage, content } = lastMessage;
+      const { usage, stopReason, errorMessage, content, durationMs } = lastMessage;
       addUsage(status.usage, usage);
       const ctx = tokenCount(usage?.totalTokens ?? usage?.total_tokens);
       if (ctx > 0) status.context_tokens = ctx;
@@ -153,6 +159,8 @@ async function runTask(request, status) {
         role: 'assistant',
         turn: status.turns,
         usage,
+        duration_ms: durationMs,
+        generation_tokens_per_second: generationTokensPerSecond,
         stop_reason: stopReason,
         error: errorMessage,
         content,

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import socket
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import threading
 import time
@@ -170,6 +171,41 @@ def _make_sample_run(runs_dir: Path, run_id: str, *, include_llm: bool = True, g
 
 
 class WebServerTests(unittest.TestCase):
+    def test_system_metrics_and_unavailable_gpu(self):
+        with TemporaryDirectory() as temp, running_web_server(Path(temp)) as (base_url, *_):
+            proc = {
+                'stat': 'cpu  100 10 70 200 20 5 5 0 25 0\ncpu0 0 0 0 0 0\n',
+                'meminfo': (
+                    'MemTotal: 1048576 kB\nMemAvailable: 524288 kB\n'
+                    'SwapTotal: 262144 kB\nSwapFree: 131072 kB\n'
+                ),
+            }
+            with mock.patch('house.web.system._read_proc', side_effect=proc.__getitem__), \
+                    mock.patch('house.web.system.os.cpu_count', return_value=8), \
+                    mock.patch('house.web.system.subprocess.run') as query:
+                query.return_value = CompletedProcess([], 0, stdout=(
+                    '0, NVIDIA RTX, 12288, 24576, 80\n1, NVIDIA RTX, [N/A], 8192, [N/A]\n'
+                    '2, NVIDIA RTX, 0, 8192, 0\n'
+                ))
+                status, sample = http_json(f'{base_url}/api/system')
+                self.assertEqual(status, 200)
+                self.assertEqual(sample['cpu'], {'busy_ticks': 190, 'total_ticks': 410, 'logical_cores': 8})
+                self.assertEqual(sample['ram'], {'used_bytes': 512 * 1024**2, 'total_bytes': 1024**3})
+                self.assertEqual(sample['swap'], {'used_bytes': 128 * 1024**2, 'total_bytes': 256 * 1024**2})
+                self.assertEqual(sample['gpus'], [
+                    {'index': 0, 'name': 'NVIDIA RTX', 'utilization_percent': 80,
+                     'vram': {'used_bytes': 12 * 1024**3, 'total_bytes': 24 * 1024**3}},
+                    {'index': 1, 'name': 'NVIDIA RTX', 'utilization_percent': None, 'vram': None},
+                    {'index': 2, 'name': 'NVIDIA RTX', 'utilization_percent': 0,
+                     'vram': {'used_bytes': 0, 'total_bytes': 8 * 1024**3}},
+                ])
+                self.assertIsNone(sample['gpu_error'])
+                query.side_effect = FileNotFoundError
+                _, missing = http_json(f'{base_url}/api/system')
+                self.assertEqual(missing['gpus'], [])
+                self.assertIn('PATH', missing['gpu_error'])
+                self.assertEqual(missing['ram'], sample['ram'])
+
     def test_roster_validate_and_atomic_save_and_api(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -361,6 +397,7 @@ class WebServerTests(unittest.TestCase):
                     with (run_dir / 'worker-logs' / 'worker-1.ndjson').open('a', encoding='utf-8') as f:
                         f.write(json.dumps({
                             'type': 'message_end', 'turn': 1, 'stop_reason': 'stop',
+                            'duration_ms': 1000, 'generation_tokens_per_second': 42.5,
                             'content': [{'type': 'thinking', 'thinking': 'Live thought'}, {'type': 'text', 'text': 'Done!'}],
                         }) + '\n')
                     time.sleep(0.15)
@@ -411,6 +448,8 @@ class WebServerTests(unittest.TestCase):
                 ws = next(p for name, p in received if name == 'worker_step')
                 self.assertEqual(ws['agent_id'], 'michal-taczka')
                 self.assertEqual(ws['step']['thinking'], 'Live thought')
+                self.assertEqual(ws['step']['durationMs'], 1000)
+                self.assertEqual(ws['step']['generationTokensPerSecond'], 42.5)
 
     def test_projects_servers_static_and_launch_scripted_run(self):
         with TemporaryDirectory() as temp:

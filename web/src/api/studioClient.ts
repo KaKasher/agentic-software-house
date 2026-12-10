@@ -12,6 +12,7 @@ import type {
   RunSummary,
   ServerStatusResponse,
   StreamConnectionState,
+  SystemMetrics,
   WorkerLogResponse,
   WorkerStep,
 } from '../types/backend';
@@ -63,6 +64,10 @@ async function requestJson<T>(url: string, init?: RequestInit & { timeoutMs?: nu
 export class StudioApiClient {
   async health(timeoutMs = 2500): Promise<ApiHealth> {
     return requestJson<ApiHealth>('/api/health', { timeoutMs });
+  }
+
+  async getSystemMetrics(): Promise<SystemMetrics> {
+    return requestJson<SystemMetrics>('/api/system', { timeoutMs: 2500, cache: 'no-store' });
   }
 
   async getRoster(): Promise<ApiRosterResponse> {

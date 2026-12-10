@@ -13,6 +13,7 @@ from .manager import ConflictError, RunManager
 from .runs import RunStore
 from .sse import stream_run_sse
 from .static import serve_static
+from .system import read_system_metrics
 
 DEFAULT_RUNS_DIR = REPO_ROOT / 'runs'
 DEFAULT_PROJECTS_DIR = REPO_ROOT / 'briefs'
@@ -158,6 +159,10 @@ def make_handler_class(
                     pi_url = query.get('pi_url', [DEFAULT_WORKER_URL])[0]
                     planner_url = query.get('planner_url', [DEFAULT_PLANNER_URL])[0]
                     self._send_json(HTTPStatus.OK, manager.check_servers(pi_url, planner_url))
+                    return
+
+                if path == '/api/system':
+                    self._send_json(HTTPStatus.OK, read_system_metrics())
                     return
 
                 if path == '/api/memory':

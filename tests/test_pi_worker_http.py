@@ -60,6 +60,8 @@ class FakeCompletions(BaseHTTPRequestHandler):
                 'prompt_tokens_details': {'cached_tokens': 25},
             },
         })
+        if turn == 1:
+            chunks[-1]['timings'] = {'predicted_per_second': 42.5}
         sse = ''.join(f'data: {json.dumps(chunk)}\n\n' for chunk in chunks) + 'data: [DONE]\n\n'
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
@@ -141,7 +143,13 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertEqual(third['messages'][-1]['role'], 'tool')
                 self.assertIn('return sum(prices)', third['messages'][-1]['content'])
                 self.assertEqual(fourth['messages'][-1]['role'], 'tool')
-                result = json.loads(proc.stdout.splitlines()[-1])
+                events = [json.loads(line) for line in proc.stdout.splitlines()]
+                turns = [event for event in events if event['type'] == 'message_end']
+                self.assertEqual(len(turns), 4)
+                self.assertTrue(all(turn['duration_ms'] > 0 for turn in turns))
+                self.assertEqual(turns[0]['generation_tokens_per_second'], 42.5)
+                self.assertNotIn('generation_tokens_per_second', turns[1])
+                result = events[-1]
                 self.assertEqual(result['type'], 'result')
                 self.assertTrue(result['success'])
                 self.assertIsNone(result['session_file'])

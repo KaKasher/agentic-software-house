@@ -23,6 +23,10 @@ export function isEditableEventTarget(target: EventTarget | null): boolean {
   );
 }
 
+export function isNearScrollEnd(container: HTMLElement): boolean {
+  return container.scrollHeight - container.clientHeight - container.scrollTop <= 24;
+}
+
 export function resolveStatusDotClass(opts: {
   isLive?: boolean;
   success?: boolean | null;

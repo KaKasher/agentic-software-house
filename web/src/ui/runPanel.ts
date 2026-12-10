@@ -5,7 +5,8 @@ import type {
   RunPlaybackState,
 } from '../types/backend';
 import type { ColleagueProfile } from '../types/studio';
-import { el, resolveStatusDotClass } from './dom';
+import { brainTraceSignature } from './brainRenderer';
+import { el, isNearScrollEnd, resolveStatusDotClass } from './dom';
 import { renderBoardTab } from './runPanelTabs/boardTab';
 import {
   type BrainsTabState,
@@ -37,6 +38,7 @@ export class RunPanel {
   private readonly wideBtn: HTMLButtonElement;
   private readonly tabBtns = new Map<RunPanelTab, HTMLButtonElement>();
   private readonly scrollEl: HTMLDivElement;
+  private lastBrainContext = '';
 
   private isOpen = false;
   private isWide = false;
@@ -141,6 +143,7 @@ export class RunPanel {
   setOpen(open: boolean): void {
     if (this.isOpen === open) return;
     this.isOpen = open;
+    this.lastBrainContext = '';
     this.panelEl.classList.toggle('is-open', open);
     this.panelEl.setAttribute('aria-hidden', String(!open));
     this.backdropEl.classList.toggle('is-open', open);
@@ -156,6 +159,7 @@ export class RunPanel {
   }
 
   setTab(tab: RunPanelTab, opts?: { agentFilter?: string; wide?: boolean }): void {
+    if (this.activeTab !== tab) this.lastBrainContext = '';
     this.activeTab = tab;
     if (opts?.agentFilter !== undefined) {
       this.brainState.agentFilter = opts.agentFilter;
@@ -215,7 +219,7 @@ export class RunPanel {
       return `board:${v.summary.id}:${v.summary.status}:${v.summary.error ?? ''}:${v.tasks.map((t) => `${t.id}:${t.status}:${t.peerReview?.thread.length ?? 0}`).join(',')}:${v.finalReviews.length}:${v.checkResult?.passed}:${v.usage?.total.total_tokens ?? 0}:${Boolean(v.report)}`;
     }
     if (this.activeTab === 'brains') {
-      return `brains:${v.summary.id}:${this.brainState.agentFilter}:${this.brainState.kindFilter}:${this.brainState.search}:${this.brainState.limit}:${pb?.brainSyncToTimeline}:${v.brainEntries.length}:${v.brainEntries[v.brainEntries.length - 1]?.id ?? ''}:${v.summary.has_llm_calls}`;
+      return `brains:${v.summary.id}:${this.brainState.agentFilter}:${this.brainState.kindFilter}:${this.brainState.search}:${this.brainState.limit}:${pb?.brainSyncToTimeline}:${v.summary.has_llm_calls}:${brainTraceSignature(v.brainEntries)}`;
     }
     if (this.activeTab === 'files') {
       return `files:${v.summary.id}:${this.selectedFilePath ?? ''}:${v.candidateFiles.length}:${this.fileCache.size}`;
@@ -224,6 +228,9 @@ export class RunPanel {
   }
 
   private render(): void {
+    const scrollTop = this.scrollEl.scrollTop;
+    const brainContext = `${this.lastView?.summary.id ?? ''}:${this.brainState.agentFilter}`;
+    const followLatest = brainContext !== this.lastBrainContext || isNearScrollEnd(this.scrollEl);
     this.scrollEl.textContent = '';
     const v = this.lastView;
     if (!v) {
@@ -268,6 +275,10 @@ export class RunPanel {
             this.lastRenderSig = this.computeSignature();
           },
         });
+        if (this.isOpen) {
+          this.lastBrainContext = brainContext;
+          this.scrollEl.scrollTop = followLatest ? this.scrollEl.scrollHeight : scrollTop;
+        }
         break;
       case 'files':
         if (

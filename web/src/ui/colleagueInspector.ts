@@ -6,6 +6,7 @@ import type {
 import type { AgentRole, ColleagueProfile } from '../types/studio';
 import {
   createBrainEntryCard,
+  createWorkerRateBadge,
   formatTokens,
   renderAgentMemorySection,
 } from './brainRenderer';
@@ -33,7 +34,9 @@ export function renderRunAgentSummary(
   const ownedTasks = v.tasks.filter((t) => t.owner === agentId);
   const activeTid = v.agentCurrentTask[agentId] ?? null;
   const agentTok = v.agentTokenTotals[agentId] ?? 0;
-  const entriesCount = v.brainEntries.filter((e) => e.agentId === agentId).length;
+  const entries = v.brainEntries.filter((e) => e.agentId === agentId);
+  const entriesCount = entries.length;
+  const latestTurn = entries.reverse().find((entry) => entry.kind === 'worker_turn');
 
   const head = el('div', 'run-agent-summary-row');
   head.append(
@@ -44,6 +47,9 @@ export function renderRunAgentSummary(
     ),
     el('span', 'mono-badge', `${formatTokens(agentTok)} tok`)
   );
+  if (latestTurn?.kind === 'worker_turn' && latestTurn.outputTokensPerSecond !== undefined) {
+    head.append(createWorkerRateBadge(latestTurn.outputTokensPerSecond, Boolean(latestTurn.hasGenerationTiming), true));
+  }
   container.append(head);
 
   for (const t of ownedTasks) {

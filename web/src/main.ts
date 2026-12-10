@@ -373,6 +373,7 @@ async function bootstrap(): Promise<void> {
     onModeChange: (mode) => void switchMode(mode),
     onOpenRunsModal: () => void modals?.open('runs'),
     onOpenLaunchModal: () => void modals?.open('launch'),
+    onOpenSystemMonitor: () => void modals?.open('system'),
     onOpenRosterModal: () => void modals?.open('roster'),
     onToggleRunPanel: () => openRunPanelSafe(!runPanel?.getIsOpen()),
     onRetryBackend: () => void probeBackend(),

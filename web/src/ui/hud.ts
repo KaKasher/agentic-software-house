@@ -24,7 +24,8 @@ import {
   renderAgentMemoryTab,
   renderRunAgentSummary,
 } from './colleagueInspector';
-import { el, isEditableEventTarget, resolveStatusDotClass } from './dom';
+import { brainTraceSignature } from './brainRenderer';
+import { el, isEditableEventTarget, isNearScrollEnd, resolveStatusDotClass } from './dom';
 import { DuckInspectorCanvas } from './inspectorCanvas';
 import { createPixelDuckEmblem, createPixelIcon } from './pixelIcons';
 
@@ -34,6 +35,7 @@ export interface HudCallbacks {
   onModeChange: (mode: StudioMode) => void;
   onOpenRunsModal: () => void;
   onOpenLaunchModal: () => void;
+  onOpenSystemMonitor: () => void;
   onOpenRosterModal: () => void;
   onToggleRunPanel: () => void;
   onRetryBackend: () => void;
@@ -171,6 +173,7 @@ export class StudioHud {
   private readonly runPickerLabelEl: HTMLSpanElement;
   private readonly feedToggleBtn: HTMLButtonElement;
   private readonly teamBtn: HTMLButtonElement;
+  private readonly systemBtn: HTMLButtonElement;
   private readonly offlineBtn: HTMLButtonElement;
 
   private readonly scenarioBtns = new Map<ScenarioPreset, HTMLButtonElement>();
@@ -191,6 +194,7 @@ export class StudioHud {
   private readonly drawerBackdropEl: HTMLDivElement;
   private readonly inspectorCardEl: HTMLElement;
   private readonly inspectorTabsEl: HTMLDivElement;
+  private readonly inspectorScrollEl: HTMLDivElement;
   private readonly inspectorTabBtns = new Map<InspectorTab, HTMLButtonElement>();
   private readonly inspectorOverviewPaneEl: HTMLDivElement;
   private readonly inspectorBrainPaneEl: HTMLDivElement;
@@ -228,6 +232,8 @@ export class StudioHud {
   private latestMemory: MemoryResponse | null = null;
   private latestRoster: ColleagueProfile[] = COLLEAGUE_ROSTER;
   private lastBrainSig = '';
+  private lastBrainContext = '';
+  private lastBrainView: DerivedRunView | null = null;
   private lastMemorySig = '';
   private lastEditProfileSig = '';
   private lastRunAgentSig = '';
@@ -334,12 +340,18 @@ export class StudioHud {
     this.teamBtn.title = 'Edit config/agents.json roster';
     this.teamBtn.addEventListener('click', () => this.callbacks.onOpenRosterModal());
 
+    this.systemBtn = el('button', 'tactile-btn is-hidden-el', 'System');
+    this.systemBtn.type = 'button';
+    this.systemBtn.title = 'Open System Monitor';
+    this.systemBtn.setAttribute('aria-haspopup', 'dialog');
+    this.systemBtn.addEventListener('click', this.callbacks.onOpenSystemMonitor);
+
     this.offlineBtn = el('button', 'tactile-btn offline-pill-btn', 'Backend Offline');
     this.offlineBtn.type = 'button';
     this.offlineBtn.title = 'Click to retry connecting to house.web API';
     this.offlineBtn.addEventListener('click', () => this.callbacks.onRetryBackend());
 
-    teamTray.append(this.teamBtn, this.offlineBtn);
+    teamTray.append(this.teamBtn, this.systemBtn, this.offlineBtn);
 
     topLeft.append(brandPlaque, scenarioTray, runsBarTray, teamTray);
 
@@ -520,7 +532,7 @@ export class StudioHud {
       this.inspectorTabsEl.append(tBtn);
     }
 
-    const scrollBody = el('div', 'inspector-scroll');
+    const scrollBody = this.inspectorScrollEl = el('div', 'inspector-scroll');
     this.inspectorOverviewPaneEl = el('div', 'inspector-tab-pane');
     this.inspectorBrainPaneEl = el('div', 'inspector-tab-pane is-hidden-el');
     this.inspectorMemoryPaneEl = el('div', 'inspector-tab-pane is-hidden-el');
@@ -703,6 +715,7 @@ export class StudioHud {
   public setBackendOnline(online: boolean): void {
     this.backendOnline = online;
     this.teamBtn.classList.toggle('is-hidden-el', !online);
+    this.systemBtn.classList.toggle('is-hidden-el', !online);
     this.offlineBtn.classList.toggle('is-hidden-el', online);
     const editBtn = this.inspectorTabBtns.get('edit');
     if (editBtn) editBtn.classList.toggle('is-hidden-el', !online);
@@ -761,6 +774,7 @@ export class StudioHud {
   }
 
   public setInspectorTab(tab: InspectorTab): void {
+    if (this.activeInspectorTab !== tab) this.lastBrainContext = '';
     this.activeInspectorTab = tab;
     for (const [id, btn] of this.inspectorTabBtns) {
       btn.classList.toggle('is-active', id === tab);
@@ -1028,7 +1042,10 @@ export class StudioHud {
       this.drawerBackdropEl.classList.toggle('is-open', isOpen);
     }
 
-    if (!selectedDuck) return;
+    if (!selectedDuck) {
+      this.lastBrainContext = '';
+      return;
+    }
 
     const isFollowing = cameraState.followingDuckId === selectedDuck.id;
     if (this.lastFollowing !== isFollowing) {
@@ -1123,11 +1140,19 @@ export class StudioHud {
 
   private syncAgentBrainTab(agentId: string): void {
     const v = this.latestRunView;
+    const context = `${v?.summary.id ?? ''}:${agentId}`;
+    const opened = context !== this.lastBrainContext;
+    if (!opened && v === this.lastBrainView && this.lastBrainSig) return;
+    this.lastBrainView = v;
+
     const entries = v ? v.brainEntries.filter((e) => e.agentId === agentId) : [];
-    const sig = `${v?.summary.id ?? ''}:${agentId}:${this.brainFilter}:${entries.length}:${entries[entries.length - 1]?.id ?? ''}:${v?.summary.has_llm_calls}`;
-    if (sig === this.lastBrainSig) return;
+    const sig = `${context}:${this.brainFilter}:${v?.summary.has_llm_calls}:${brainTraceSignature(entries)}`;
+    if (!opened && sig === this.lastBrainSig) return;
+    this.lastBrainContext = context;
     this.lastBrainSig = sig;
 
+    const scrollTop = this.inspectorScrollEl.scrollTop;
+    const followLatest = opened || isNearScrollEnd(this.inspectorScrollEl);
     renderAgentBrainTab(
       this.inspectorBrainPaneEl,
       v,
@@ -1145,6 +1170,7 @@ export class StudioHud {
         onLoadPrompt: this.callbacks.onLoadPrompt,
       }
     );
+    this.inspectorScrollEl.scrollTop = followLatest ? this.inspectorScrollEl.scrollHeight : scrollTop;
   }
 
   private syncAgentMemoryTab(agentId: string): void {

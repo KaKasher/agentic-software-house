@@ -5,6 +5,21 @@ import { createAgentChip, createUsageStatBox, el } from './dom';
 
 export { formatTimeSec };
 
+export function brainTraceSignature(entries: readonly BrainEntry[]): string {
+  return entries.map((entry) => entry.kind === 'worker_turn'
+    ? `${entry.id}:${entry.toolCalls.map((tool) => Number(tool.resultText !== undefined)).join('')}`
+    : entry.id
+  ).join(',');
+}
+
+export function createWorkerRateBadge(rate: number, hasGenerationTiming: boolean, lastTurn = false): HTMLElement {
+  const badge = el('span', 'mono-badge is-info', `${lastTurn ? 'Last turn: ' : ''}${rate.toFixed(1)} tok/s`);
+  badge.title = hasGenerationTiming
+    ? 'Output tokens per second during generation, as reported by the model server'
+    : 'Output tokens per second over the full model request, including prompt processing';
+  return badge;
+}
+
 export function formatTokens(n: number | undefined | null): string {
   if (!n || n <= 0) return '0';
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -185,6 +200,9 @@ export function createBrainEntryCard(entry: BrainEntry, opts: BrainCardOptions):
   }
 
   const right = el('div', 'studio-card-title');
+  if (entry.kind === 'worker_turn' && entry.outputTokensPerSecond !== undefined) {
+    right.append(createWorkerRateBadge(entry.outputTokensPerSecond, Boolean(entry.hasGenerationTiming)));
+  }
   if (entry.usage && entry.usage.total_tokens > 0) {
     right.append(el('span', 'mono-badge', `${formatTokens(entry.usage.total_tokens)} tok`));
   }

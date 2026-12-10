@@ -6,6 +6,24 @@ export interface ApiHealth {
   runs_count: number;
 }
 
+export interface SystemMemory {
+  used_bytes: number;
+  total_bytes: number;
+}
+
+export interface SystemMetrics {
+  cpu: { busy_ticks: number; total_ticks: number; logical_cores: number | null } | null;
+  ram: SystemMemory | null;
+  swap: SystemMemory | null;
+  gpus: Array<{
+    index: number;
+    name: string;
+    vram: SystemMemory | null;
+    utilization_percent: number | null;
+  }>;
+  gpu_error: string | null;
+}
+
 export interface ApiAgentProfile {
   id: string;
   name: string;
@@ -170,6 +188,7 @@ export interface WorkerStep {
   resultText?: string;
   isError?: boolean;
   durationMs?: number;
+  generationTokensPerSecond?: number;
   truncated?: boolean;
   details?: Record<string, unknown>;
   reason?: string;
@@ -398,6 +417,8 @@ export type BrainEntry =
       }>;
       loopNotice?: string;
       usage?: TokenUsage;
+      outputTokensPerSecond?: number;
+      hasGenerationTiming?: boolean;
       error?: string;
     }
   | {

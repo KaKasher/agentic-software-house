@@ -57,6 +57,8 @@ def parse_worker_step(raw: dict, index: int) -> dict:
             'turn': raw.get('turn'),
             'stop_reason': raw.get('stop_reason'),
             'usage': normalize_usage(raw.get('usage')),
+            'durationMs': raw.get('duration_ms'),
+            'generationTokensPerSecond': raw.get('generation_tokens_per_second'),
             'error': raw.get('error'),
             'thinking': '\n\n'.join(thinking_parts),
             'text': '\n\n'.join(text_parts),

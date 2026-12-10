@@ -13,6 +13,8 @@ export interface AttemptLogCache {
   steps: WorkerStep[];
 }
 
+const brainEntryOrder = new Intl.Collator(undefined, { numeric: true });
+
 function emptyUsage(): UsageSummary {
   return {
     total: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
@@ -120,6 +122,10 @@ export function buildBrainEntries(
         };
       });
 
+      const outputTokens = s.usage?.completion_tokens ?? 0;
+      const durationMs = s.durationMs ?? 0;
+      const rate = s.generationTokensPerSecond ?? 0;
+      const hasGenerationTiming = Number.isFinite(rate) && rate > 0;
       entries.push({
         kind: 'worker_turn',
         id: `worker-${attempt.attempt_id}-${s.index}`,
@@ -134,12 +140,18 @@ export function buildBrainEntries(
         toolCalls,
         loopNotice: pendingNotices.length > 0 ? pendingNotices.splice(0).join('; ') : undefined,
         usage: s.usage,
+        outputTokensPerSecond: hasGenerationTiming
+          ? rate
+          : outputTokens > 0 && Number.isFinite(durationMs) && durationMs > 0
+            ? (outputTokens * 1000) / durationMs
+            : undefined,
+        hasGenerationTiming,
         error: s.error,
       });
     }
   }
 
-  entries.sort((a, b) => a.seconds - b.seconds || a.id.localeCompare(b.id));
+  entries.sort((a, b) => a.seconds - b.seconds || brainEntryOrder.compare(a.id, b.id));
   return entries;
 }
 
