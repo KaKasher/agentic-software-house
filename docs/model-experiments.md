@@ -1,6 +1,6 @@
 # Local model experiments
 
-These are notes from separate benchmark experiments on the local RTX 3090 that informed the model defaults in the simulator. Both live Inkling 2 Mini planning/review and single-GPU `llama-server` handoff (`--manage-servers`) are now implemented in `--backend live`. See the [architecture](architecture.md) and [run instructions](../README.md#run-live-workers-with-pi).
+These are notes from separate benchmark experiments on the local RTX 3090 that informed the model defaults in the simulator. Both live Inkling 2 Mini planning/review and single-GPU `llama-server` handoff (`--manage-servers`) are now implemented in `--backend live`. See the [architecture](architecture.md) and [run instructions](live.md#run-live-workers-with-pi).
 
 ## What we tried
 
