@@ -279,7 +279,7 @@ export class StudioHud {
     const topLeft = el('div', 'hud-top-left');
 
     const brandPlaque = el('div', 'hud-tray brand-plaque');
-    const title = el('h1', 'brand-title', 'Duck House');
+    const title = el('h1', 'brand-title', 'Duck Studio');
 
     const modeSwitch = el('div', 'mode-switch');
     modeSwitch.setAttribute('role', 'group');
@@ -296,6 +296,9 @@ export class StudioHud {
       modeSwitch.append(mBtn);
     }
 
+    const experimentsLink = el('a', 'mode-switch-btn experiments-studio-link', 'Experiments');
+    experimentsLink.href = '/experiments';
+    modeSwitch.append(experimentsLink);
     brandPlaque.append(createPixelDuckEmblem(), title, modeSwitch);
 
     const scenarioTray = el('div', 'hud-tray scenario-tray');
@@ -653,7 +656,7 @@ export class StudioHud {
     const loadingTitleRow = el('div', 'loading-title-row');
     loadingTitleRow.append(
       createPixelDuckEmblem(),
-      el('h2', 'loading-title', 'Duck Software House')
+      el('h2', 'loading-title', 'Duck Studio')
     );
 
     const loadingSub = el('p', 'loading-sub', 'Setting up the sunlit voxel studio…');

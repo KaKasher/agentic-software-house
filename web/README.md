@@ -4,6 +4,20 @@ Interactive isometric stacked-pixel-art web UI for `agentic-software-house`, whe
 
 The UI supports both standalone **Sandbox** mode (autonomous office simulation with scenarios and procedural audio) and connected **Runs** mode backed by `python3 -m house.web`.
 
+Open **Experiments** in the top bar or visit `/experiments` to compare worker limits, throughput and delivery. The built-in warehouse data comes from [a single pilot](public/experiments.json) with the original five held-out checks. To load your own matched block, [export a comparison](../README.md#try-it-locally) and choose **Load JSON export**. The browser reads the selected file locally.
+
+## Offline warehouse replay
+
+Open `/demo` from the web app, or run `npm run build:demo --prefix web` after installing the frontend dependencies. Open the generated `web/dist-demo/index.html` directly or serve it from any static directory. The standard build keeps `/demo` available alongside the full studio.
+
+The [recording](public/demo.json) contains selected events from the four-worker warehouse run, including the original review discussion and final Python files. Tool times are interpolated within each attempt. The office animation illustrates the event stream. Output token and elapsed time totals cover the whole run. The reviewer's decision and the independent post-run grade are separate. The [exporter](../eval/export_demo.py) requires the original local archive only when regenerating the recording. It omits prompts, reasoning, raw tool output, host paths and hidden checks.
+
+### Publish the replay to GitHub Pages
+
+1. Once the workflow is on the default branch, set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. [GitHub Pages publishing settings](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#publishing-with-a-custom-github-actions-workflow)
+2. Open **Actions → Deploy Duck Studio to GitHub Pages → Run workflow** and select the default branch. Run the workflow again whenever you want to publish changes.
+3. Open the site URL from the successful `github-pages` deployment. The replay is served at the project site root and the preview video is available at `duck-studio.mp4` under that URL.
+
 ## Quick Start (Connected Backend + UI)
 
 ```sh

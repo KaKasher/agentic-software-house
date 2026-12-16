@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from ..cli_common import DEFAULT_PLANNER_URL, DEFAULT_WORKER_URL
 from ..memory import DEFAULT_MEMORY_PATH
 from ..roster import DEFAULT_ROSTER, Roster, load_roster, save_roster, validate_roster_data
-from ..runtime import REPO_ROOT
+from ..runtime import REPO_ROOT, is_loopback_url
 from .manager import ConflictError, RunManager
 from .runs import RunStore
 from .sse import stream_run_sse
@@ -21,6 +21,48 @@ DEFAULT_STATIC_DIR = REPO_ROOT / 'web' / 'dist'
 FALLBACK_ASSETS_DIR = REPO_ROOT / 'web' / 'assets'
 
 _MAX_BODY_BYTES = 1024 * 1024
+_LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
+
+
+def _parse_host_header(raw_host: str) -> str | None:
+    try:
+        parsed = urlsplit(f'http://{raw_host.strip()}')
+    except ValueError:
+        return None
+    if (not parsed.hostname or parsed.path or parsed.query or parsed.fragment
+            or parsed.username is not None or parsed.password is not None):
+        return None
+    return parsed.hostname.lower()
+
+
+def _is_allowed_host(raw_host: str | None, bound_host: str) -> bool:
+    if raw_host is None:
+        return True
+    hostname = _parse_host_header(raw_host)
+    if hostname is None:
+        return False
+    if bound_host in _LOOPBACK_HOSTS:
+        return hostname in _LOOPBACK_HOSTS
+    if bound_host in ('0.0.0.0', '::', ''):
+        return True
+    return hostname in _LOOPBACK_HOSTS or hostname == bound_host
+
+
+def _is_allowed_origin(origin: str, bound_host: str, req_host: str | None) -> bool:
+    try:
+        parsed = urlsplit(origin.strip())
+    except ValueError:
+        return False
+    if (parsed.scheme not in ('http', 'https') or not parsed.hostname
+            or parsed.path not in ('', '/') or parsed.query or parsed.fragment
+            or parsed.username is not None or parsed.password is not None):
+        return False
+    if bound_host in _LOOPBACK_HOSTS:
+        return is_loopback_url(origin.strip())
+    hostname = parsed.hostname.lower()
+    if hostname in _LOOPBACK_HOSTS or hostname == bound_host:
+        return True
+    return req_host is not None and hostname == _parse_host_header(req_host)
 
 _RUN_ROUTE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r'^([^/]+)/stop$'), 'stop'),
@@ -125,7 +167,39 @@ def make_handler_class(
             except (RuntimeError, OSError) as error:
                 self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
 
+        def _check_host_header(self, *, drain: bool = False) -> bool:
+            bound_host = str(self.server.server_address[0]).lower()
+            if not _is_allowed_host(self.headers.get('Host'), bound_host):
+                if drain:
+                    self._drain_request_body()
+                self._send_error_json(HTTPStatus.FORBIDDEN, 'Forbidden Host header')
+                return False
+            return True
+
+        def _check_mutation_request(self) -> bool:
+            if not self._check_host_header(drain=True):
+                return False
+            sec_fetch_site = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+            if sec_fetch_site == 'cross-site':
+                self._drain_request_body()
+                self._send_error_json(HTTPStatus.FORBIDDEN, 'Cross-site requests are not allowed')
+                return False
+            origin = self.headers.get('Origin')
+            bound_host = str(self.server.server_address[0]).lower()
+            if origin is not None and not _is_allowed_origin(origin, bound_host, self.headers.get('Host')):
+                self._drain_request_body()
+                self._send_error_json(HTTPStatus.FORBIDDEN, 'Cross-origin requests are not allowed')
+                return False
+            content_type = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+            if content_type != 'application/json':
+                self._drain_request_body()
+                self._send_error_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, 'Content-Type must be application/json')
+                return False
+            return True
+
         def do_GET(self) -> None:
+            if not self._check_host_header():
+                return
             parsed = urlsplit(self.path)
             path = parsed.path
             query = parse_qs(parsed.query, keep_blank_values=False)
@@ -240,6 +314,8 @@ def make_handler_class(
             self._dispatch_api(handle)
 
         def do_PUT(self) -> None:
+            if not self._check_mutation_request():
+                return
             path = urlsplit(self.path).path
             if path != '/api/roster':
                 self._drain_request_body()
@@ -255,6 +331,8 @@ def make_handler_class(
             self._dispatch_api(handle)
 
         def do_POST(self) -> None:
+            if not self._check_mutation_request():
+                return
             path = urlsplit(self.path).path
             if path == '/api/runs':
                 self._dispatch_api(lambda: self._send_json(HTTPStatus.CREATED, manager.start_run(self._read_json_body())))

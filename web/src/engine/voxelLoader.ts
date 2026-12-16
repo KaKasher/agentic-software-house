@@ -51,6 +51,12 @@ async function inflateDeflateRawBase64(b64: string): Promise<Uint8Array> {
 export class VoxelAssetStore {
   private readonly cache = new Map<string, LoadedVoxelAsset>();
   private readonly inflight = new Map<string, Promise<LoadedVoxelAsset>>();
+  private readonly embeddedAssets?: Record<string, RawVoxelAssetJson>;
+
+  constructor() {
+    const embedded = globalThis.document?.getElementById('duck-demo-voxels')?.textContent;
+    if (embedded) this.embeddedAssets = JSON.parse(embedded) as Record<string, RawVoxelAssetJson>;
+  }
 
   /**
    * Fetches and inflates all unique URLs in parallel (bounded concurrency per
@@ -149,11 +155,7 @@ export class VoxelAssetStore {
   }
 
   private async fetchAndInflate(url: string): Promise<LoadedVoxelAsset> {
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch voxel asset "${url}": HTTP ${response.status}`);
-    }
-    const raw = (await response.json()) as RawVoxelAssetJson;
+    const raw = await this.readAsset(url);
 
     const actions: Record<string, VoxelBox[]> = {};
     const actionEntries = Object.entries(raw.actions);
@@ -189,5 +191,19 @@ export class VoxelAssetStore {
       creaseMap: new Uint8Array(raw.creaseMap),
       actions,
     };
+  }
+
+  private async readAsset(url: string): Promise<RawVoxelAssetJson> {
+    if (this.embeddedAssets) {
+      const asset = this.embeddedAssets[url];
+      if (!asset) throw new Error(`Missing embedded voxel asset "${url}"`);
+      return asset;
+    }
+
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Failed to fetch voxel asset "${url}": HTTP ${response.status}`);
+    }
+    return (await response.json()) as RawVoxelAssetJson;
   }
 }

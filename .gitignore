@@ -16,3 +16,6 @@ runs/
 /web/node_modules/
 /web/dist/
 /web/.asset-previews/
+
+!/docs/media/duck-studio.mp4
+/web/dist-demo/

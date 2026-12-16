@@ -1,0 +1,147 @@
+html.demo, .demo body, .demo #app {
+  touch-action: auto;
+  overflow: auto;
+  height: auto;
+  min-height: 100%;
+}
+.demo #app {
+  background: radial-gradient(#8b78562c 1px, transparent 1px) 0 0 / 14px 14px, var(--mat-bg);
+  min-height: 100dvh;
+  font-size: 15px;
+}
+.demo-loading { margin: 0; padding: 45vh 0; text-align:center; font-weight: 750 }
+.demo header {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  padding:0 max(20px,calc((100vw - 1500px)/2));
+  min-height:64px;
+  background:var(--paper);
+  border-bottom:2px solid;
+}
+.demo header svg { width:32px; height:32px }
+.demo header strong { font-size:22px; letter-spacing:-.8px }
+.demo header a { margin-left:auto; color:inherit; font-weight:700; font-size:13px }
+.demo-tag { font: bold 11px var(--font-mono); border-left:1px solid var(--oak-deep); padding-left:14px; color:var(--ink-muted) }
+.demo main {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) clamp(315px,26vw,420px);
+  gap:20px;
+  width:min(1500px,96%);
+  margin: 22px auto 28px;
+  height:clamp(620px, calc(100dvh - 116px), 980px);
+}
+.demo-stage, .demo aside {
+  background:var(--paper);
+  border:2px solid;
+  border-radius:18px;
+  box-shadow:var(--shadow-tray);
+  min-height:0;
+  overflow:hidden;
+  display:grid;
+}
+.demo-stage { grid-template-rows:minmax(0,1fr) auto auto }
+.demo-world { position:relative; min-height:0 }
+.demo canvas { display:block; width:100%; height:100%; image-rendering:pixelated; position:absolute; inset:0 }
+.demo-tools { position:absolute; top:14px; right:14px; display:flex; gap:6px }
+.demo button,.demo select,.demo summary { font:700 14px var(--font-ui); color:inherit; cursor:pointer }
+.demo button,.demo select {
+  border-radius:8px;
+  background:var(--paper-hi);
+  border:1.5px solid;
+  box-shadow:0 2px var(--ink);
+  padding:8px 12px;
+}
+.demo .demo-tools button { font-size:20px; width:36px; padding:4px 0 }
+.demo button:hover,.demo select:hover { background:var(--gold-soft) }
+.demo button:active { transform:translateY(1px); box-shadow:none }
+.demo :focus-visible { outline:3px solid #1175a6; outline-offset:1px }
+.demo-caption { padding:18px 24px 12px; min-height:116px; border-top:2px solid }
+.demo h1,.demo h2,.demo h3,.demo p { margin:0 }
+.demo h1 { font-size:clamp(25px,2.1vw,34px); letter-spacing:-1px }
+.demo h2 { font-size:clamp(21px,1.9vw,29px); letter-spacing:-.7px }
+.demo p { line-height:1.45; color:var(--ink-soft); margin-top:6px }
+.demo-controls { display:grid; grid-template-columns:78px auto 1fr auto; align-items:center; gap:15px; padding:8px 24px 21px }
+.demo-controls button { background:var(--gold) }
+.demo output,.demo time,.demo-total span { font:600 12px var(--font-mono); white-space:nowrap }
+.demo input { width:100%; accent-color:var(--ink); margin:0; cursor:pointer }
+.demo aside { grid-template-rows:auto auto 1fr auto }
+.demo-intro { padding:24px 20px; background:var(--gold-soft); border-bottom:2px solid }
+.demo-intro p { font:600 13px var(--font-mono) }
+.demo nav { display:flex; background:var(--paper-warm); border-bottom:1px solid var(--oak-deep) }
+.demo nav button { flex:1; border:none; padding:14px 0; background:transparent; box-shadow:none; border-radius:0 }
+.demo nav [aria-pressed=true] { box-shadow:inset 0 -4px var(--ink); background:var(--paper) }
+.demo-panel { overflow:auto; padding:14px; scrollbar-width:thin }
+.demo-panel > button {
+  display:flex;
+  align-items:center;
+  width:100%;
+  gap:14px;
+  padding:14px 10px;
+  text-align:left;
+  border:1px solid transparent;
+  background:transparent;
+  box-shadow:none;
+  overflow-wrap:anywhere;
+}
+.demo time { color:var(--ink-muted) }
+.demo-panel > [aria-current=true] { border-color:var(--ink); background:var(--gold); box-shadow:0 2px var(--ink) }
+.demo .demo-fail { color:#952f33 }
+.demo .demo-end { color:#166242 }
+.demo details { margin:16px 6px; border-top:1px dashed var(--oak-deep); padding-top:16px }
+.demo-panel p { margin:8px 0 14px; font-size:14px; overflow-wrap:anywhere }
+.demo-panel select { width:100%; font-family:var(--font-mono) }
+.demo pre { font:12px/1.6 var(--font-mono); white-space:pre-wrap; overflow-wrap:anywhere; tab-size:2 }
+.demo-roster { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:22px }
+.demo-roster button { padding:9px 3px; border-top:5px solid var(--accent) }
+.demo-roster [aria-pressed=true] { background:var(--gold-soft) }
+.demo-total { border-top:1px solid var(--oak-deep); padding:16px; background:var(--paper-warm); display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; font-size:13px }
+@media (max-width: 850px) {
+  .demo main { height:auto; grid-template-columns:1fr; width:94%; margin-top:14px; gap:16px }
+  .demo header { padding:0 12px; min-height:54px; gap:8px }
+  .demo header strong { font-size:18px }
+  .demo .demo-tag { font-size:10px; padding-left:8px }
+  .demo header:has(a) .demo-tag { display:none }
+  .demo-stage { grid-template-rows:clamp(245px,60vw,455px) auto auto }
+  .demo aside { max-height:650px }
+  .demo-caption { padding:14px 15px 6px; font-size:14px; min-height:120px }
+  .demo-controls { padding:8px 15px 16px; gap:9px; grid-template-columns:74px 1fr auto }
+  .demo-controls input { grid-column:1/-1; grid-row:1; height:25px }
+  .demo output { text-align:center }
+  .demo-intro { padding:15px }
+  .demo-tools { top:6px; right:6px }
+}
+
+.demo-panel .demo-persona {
+  border-left: 4px solid var(--gold);
+  padding: 8px 12px;
+  background: var(--paper-warm);
+}
+.demo-panel small { color: var(--ink-muted); line-height: 1.4 }
+
+.demo .demo-tour-start {
+  float: right;
+  background: var(--gold);
+  margin: 0 0 8px 14px;
+}
+.demo-tour {
+  padding: 14px 22px;
+  border-top: 2px solid;
+  background: var(--gold-soft);
+  max-height: 42dvh;
+  overflow: auto;
+}
+.demo-tour small { font: 600 12px var(--font-mono) }
+.demo-tour h2 { margin-top: 5px; font-size: 22px }
+.demo-tour h2:focus { outline: none }
+.tour-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 3px }
+.tour-actions button:first-child { margin-right: auto; border: 0; background: none; box-shadow: none; padding-inline: 0 }
+.tour-actions button:last-child { background: var(--gold) }
+.demo pre mark { background: var(--gold-soft); color: inherit; box-decoration-break: clone }
+@media (max-width: 850px) {
+  .demo-tour { padding: 13px; max-height: none }
+  .demo-tour h2 { font-size: 19px }
+  .demo-tour p { font-size: 14px }
+  .demo .tour-actions button { padding: 8px 6px; font-size: 13px }
+  .demo .demo-tour-start { font-size: 13px; padding: 7px }
+}

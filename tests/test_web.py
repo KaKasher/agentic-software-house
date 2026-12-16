@@ -702,6 +702,59 @@ class WebServerTests(unittest.TestCase):
                 self.assertTrue(any('w=worker-1:2,worker-2:1' in fid for fid in ids), ids)
                 self.assertTrue(all('worker-1:2' in fid for fid in ids if 'w=' in fid), ids)
 
+    def test_csrf_origin_host_and_content_type_guards(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            with running_web_server(root) as (base_url, runs_dir, _roster, _mem, _static):
+                host, port = base_url.removeprefix('http://').split(':')
+
+                def raw_request(method: str, path: str, body: bytes = b'', headers: dict[str, str] | None = None):
+                    conn = HTTPConnection(host, int(port), timeout=5.0)
+                    try:
+                        conn.request(method, path, body=body, headers=headers or {})
+                        resp = conn.getresponse()
+                        data = json.loads(resp.read().decode('utf-8'))
+                        return resp.status, data
+                    finally:
+                        conn.close()
+
+                payload = json.dumps({'backend': 'scripted', 'run_name': 'blocked'}).encode('utf-8')
+                json_headers = {'Content-Type': 'application/json'}
+
+                # Cross-origin POST/PUT rejected with 403
+                st, _ = raw_request('POST', '/api/runs', payload, {**json_headers, 'Origin': 'https://evil.example'})
+                self.assertEqual(st, 403)
+                st, _ = raw_request('POST', '/api/runs', payload, {**json_headers, 'Origin': 'null'})
+                self.assertEqual(st, 403)
+                st, _ = raw_request('PUT', '/api/roster', b'{"profiles":[]}', {**json_headers, 'Origin': 'http://127.0.0.1.evil.example'})
+                self.assertEqual(st, 403)
+                st, _ = raw_request('POST', '/api/runs/demo/stop', b'{}', {**json_headers, 'Sec-Fetch-Site': 'cross-site'})
+                self.assertEqual(st, 403)
+
+                # DNS rebinding Host header rejected on both GET and POST
+                st, _ = raw_request('GET', '/api/health', headers={'Host': f'evil.example:{port}'})
+                self.assertEqual(st, 403)
+                st, _ = raw_request('POST', '/api/runs', payload, {**json_headers, 'Host': f'evil.example:{port}'})
+                self.assertEqual(st, 403)
+
+                # Simple non-preflighted Content-Type rejected with 415
+                st, _ = raw_request('POST', '/api/runs', payload, {'Content-Type': 'text/plain'})
+                self.assertEqual(st, 415)
+                st, _ = raw_request('PUT', '/api/roster', b'{"profiles":[]}', {})
+                self.assertEqual(st, 415)
+
+                # No managed run was created by any blocked request
+                managed_dir = runs_dir / '.managed'
+                self.assertEqual(list(managed_dir.iterdir()) if managed_dir.exists() else [], [])
+
+                # Valid loopback Origin + application/json with charset succeeds (fails only on invalid roster body)
+                st, err = raw_request(
+                    'PUT', '/api/roster', b'{"profiles":[]}',
+                    {'Origin': 'http://localhost:5173', 'Content-Type': 'application/json; charset=utf-8'},
+                )
+                self.assertEqual(st, 400)
+                self.assertIn('error', err)
+
 
 if __name__ == '__main__':
     unittest.main()

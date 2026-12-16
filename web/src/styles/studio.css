@@ -1286,3 +1286,19 @@ button {
     padding: 10px 12px 14px;
   }
 }
+
+.experiments-studio-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+@media (max-width: 410px) {
+  .brand-plaque .brand-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+}

@@ -643,6 +643,12 @@ async function bootstrap(): Promise<void> {
   rafId = requestAnimationFrame(tick);
 }
 
-bootstrap().catch((err) => {
+const start = window.location.pathname.replace(/\/$/, '') === '/experiments'
+  ? import('./ui/experiments').then(({ mountExperiments }) => mountExperiments())
+  : window.location.pathname.replace(/\/$/, '') === '/demo'
+    ? import('./demo').then(({ mountDemo }) => mountDemo())
+    : bootstrap();
+
+start.catch((err) => {
   console.error('Duck Software House failed to boot:', err);
 });
