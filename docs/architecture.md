@@ -1,60 +1,92 @@
-# Software house architecture
+# Architecture
 
-The simulator coordinates a team of engineers through a software project. The long-term simulation gives each colleague a consistent identity, a model, and ways to work together while the orchestrator keeps track of what gets delivered.
+Agentic Software House is a Python orchestrator, a sandboxed Node.js worker harness and a local web UI that coordinate small local LLMs on one GPU. Each colleague has a profile, a Git worktree and an event log so runs can be debugged, replayed and graded offline.
 
 ```text
-Project description + starting code
+Project brief + optional seed repo
   ↓
-Planner → tasks, dependencies, interface contract, acceptance checks
+Planner (Inkling 2 Mini) → validated task DAG, owners, acceptance criteria
   ↓
-Python orchestrator → choose a batch of ready tasks and give each a Git worktree
+Python orchestrator → pick ready batch, create per-task Git worktrees
   ↓
-Workers → edit their own copies and return commits
+Pi workers (Nanbeige4.2-3B) → edit files in isolated worktrees, chat, commit
   ↓
-Git integration worktree → merge commits in dependency order
+Peer review (Nanbeige4.2-3B) → inspect each task diff, optional 2-turn debate
   ↓
-Acceptance tests → reviewer
-  ├─ pass + approval → finished commit + run report
-  └─ findings → rerun affected tasks and their dependents, then merge again
+Git integration worktree → merge commits in dependency order (resolve conflicts if needed)
+  ↓
+Sandboxed tests → Final reviewer (Inkling 2 Mini)
+  ├─ pass + approval → accepted commit + report
+  └─ findings → rebuild affected worktrees and dependents, run next round
 ```
 
-## What works now
+## Where the code lives
 
-The checkout demo still supports the fixed task plan under `--backend scripted` and `--backend pi`. With `--backend live`, the full LLM pipeline runs on arbitrary briefs (starting from `--seed` or an empty greenfield repo) using the colleague roster in `config/agents.json` (or `--roster`): Ewa Borsuk (Inkling 2 Mini) decomposes the brief into a validated task DAG with worker owners, Pi workers execute tasks in isolated worktrees with personas, session resumption, loop steering/handoff, and optional `send_message`/`read_messages` teammate chat (`house/office.py`), coworkers peer-review each round's task diffs, optional `--check` commands test the merged candidate with failure attribution, and Tomek Wróbel (Inkling) performs final review (with Ewa resolving merge conflicts lazily when needed). Runs write structured `events.jsonl` journals and token/timing breakdowns in `report.json`, and `python3 -m house.compare` runs paired with/without-personas evaluations. See the [run instructions](live.md#run-arbitrary-projects-with-the-full-live-pipeline).
+| Directory | Responsibility | Key files |
+| --- | --- | --- |
+| `house/` | Orchestrator, Git worktrees, LLM client, server handoff, memory journal and local web server | [orchestrator.py](../house/orchestrator.py), [workspace.py](../house/workspace.py), [llm.py](../house/llm.py), [servers.py](../house/servers.py), [live/](../house/live/), [memory/](../house/memory/), [web/](../house/web/) |
+| `harness/pi/` | Node.js worker wrapper around Pi: worktree file tools, Bubblewrap shell tool, office chat tools and loop guard | [worker.mjs](../harness/pi/worker.mjs), [exec-tool.mjs](../harness/pi/lib/exec-tool.mjs), [loop-guard.mjs](../harness/pi/lib/loop-guard.mjs), [worktree-tools.mjs](../harness/pi/lib/worktree-tools.mjs) |
+| `eval/` | Three-case benchmark suite, isolated visible/held-out grader, telemetry collector, MLflow tracking and static demo exporter | [grade.py](../eval/grade.py), [run.py](../eval/run.py), [compare.py](../eval/compare.py), [telemetry.py](../eval/telemetry.py), [tracking.py](../eval/tracking.py), [README.md](../eval/README.md) |
+| `web/` | Duck Studio TypeScript/Vite frontend: isometric voxel studio, live SSE viewer, offline replay and Experiments dashboard | [main.ts](../web/src/main.ts), [runDirector.ts](../web/src/sim/runDirector.ts), [demo.ts](../web/src/demo.ts), [experiments.ts](../web/src/ui/experiments.ts) |
 
-A failed check or review names the task that should fix it. The orchestrator rebuilds the affected worktrees from the seed and current dependency commits. Independent commits are reused. Each round rebuilds the integration candidate, so an old revision won't be merged alongside its replacement. The demo creates a new output directory and leaves the original example untouched.
+## How a run executes
 
-Git handles merges. For a textual conflict, the workspace can call an optional resolver with the conflicting worktree and paths. If it can't resolve the conflict, Git aborts the merge and the orchestrator sends a bounded conflict diff to the owner of the incoming task. The round limit stops persistent failures. A clean merge can still fail an acceptance test, so every merged candidate is tested before review. The demo leaves the optional resolver disconnected.
+| Phase | Owner | Job |
+| --- | --- | --- |
+| Plan | Inkling 2 Mini (`Ewa Borsuk`) | Turn a brief and starting repository snapshot into a topologically validated task DAG, worker assignments and acceptance criteria. Benchmarks can also replay a fixed `plan.json`. |
+| Schedule | Python ([orchestrator.py](../house/orchestrator.py)) | Pick ready task batches respecting dependencies, worker limits and one-task-per-colleague rules. Route rework and stop at the round limit. |
+| Implement | Nanbeige4.2-3B + Pi ([worker.mjs](../harness/pi/worker.mjs)) | Run coding sessions in parallel worktrees against one loaded worker server, with session resumption across rework rounds. |
+| Peer review | Nanbeige4.2-3B ([review.py](../house/live/review.py)) | Review each round's task diffs against the task spec, with an optional 2-turn debate between reviewer and author. |
+| Integrate | Git + optional Inkling resolver ([workspace.py](../house/workspace.py)) | Rebuild a fresh candidate worktree from the seed and merge commits in dependency order. On a conflict, call the lead resolver or send a bounded conflict diff back to the task owner. |
+| Verify & approve | Sandboxed test runner + Inkling 2 Mini (`Tomek Wróbel`) | Run tests against the exact integrated commit, then evaluate changed files, implementation-first diff excerpts, peer comments and check results before approving or assigning rework. |
 
-Scripted runs simulate a 256K budget across up to four equal-size slots. Live sessions use the worker limit and per-slot context size configured in the CLI. Provision that capacity on the model server before running the CLI. The run report records the outcome, and each live attempt has a transcript with model and tool events.
+### Isolation, worktrees and sandboxing
 
-## Model integration architecture
+Every run creates a fresh Git repository from the seed (or an empty directory) under its output folder, leaving the source untouched. Each task gets its own detached Git worktree containing only the seed plus its merged dependency commits. When a round triggers rework, only the flagged tasks and their dependents are rebuilt; unrelated commits are reused.
 
-| Phase | Model or tool | Job |
-|---|---|---|
-| Plan | Inkling 2 Mini | Turn an arbitrary brief and repo context into tasks with explicit dependencies and interfaces. |
-| Schedule | Python | Validate the plan, choose ready batches, own worktrees, route rework, and record outcomes. |
-| Implement | Nanbeige4.2-3B and Pi | Run independent coding sessions against one loaded worker checkpoint. |
-| Integrate | Git and test runner | Assemble commits and run the acceptance checks, using Inkling for cross-task conflicts when needed. |
-| Review | Small-model peers and Inkling 2 Mini | Let peers review each other's contributions and have Inkling check the merged diff and test evidence. Approval applies to the tested commit. |
+- **File boundaries.** Pi's file tools confine reads and writes to the task worktree. When tasks declare `owned_files` (as in the fixed benchmark plans), edits outside the assigned paths are blocked in the harness and rechecked via Git before commit.
+- **Bubblewrap shell sandbox.** Worker `run_command` calls ([exec-tool.mjs](../harness/pi/lib/exec-tool.mjs)) run inside `bwrap` with `--unshare-net`, read-only system directories, a private `/tmp` and a masked `.git` entry so generated code cannot tamper with Git history or reach the network. If `bwrap` is unavailable, `run_command` fails closed unless `--no-worker-exec` or `HOUSE_ALLOW_UNSANDBOXED_EXEC=1` is set.
+- **Shared Python dependencies.** When worker shells are enabled, [environment.py](../house/environment.py) probes the sandbox before planning and uses host `uv` (`--only-binary :all:`) to build a shared, read-only wheel directory per dependency set.
+- **Reviewer-owned testing.** Under `--reviewer-tests`, workers edit production files only with no shell. [reviewer_tests.py](../house/live/reviewer_tests.py) executes the reviewer's test suite (either generated from the brief or pinned with `--reviewer-suite`) against a clean read-only `git archive` snapshot inside `bwrap --unshare-all` ([python_checks.py](../house/python_checks.py)) and fails closed if the suite is empty, skipped or exits before printing its completion marker.
 
-Basal used to pick specialist roles for the text-only prototype. Inkling handles task splitting and assignment together, so the runtime has no Basal dependency. MiniCPM5-2B was the old text worker default.
+### Reliability and failure recovery
 
-On the 3090, `--manage-servers` automates the **Inkling planning → Nanbeige work and peer review → Inkling final review** handoff via `house/servers.py`: keeping the worker slot layout warm across rework rounds and stopping one `llama-server` cleanly before loading the next. See the [model notes](model-experiments.md).
+Small local models fail in predictable ways, so the pipeline treats model errors as normal control flow rather than fatal crashes:
 
-## Office simulation design
+- **Structured-output fallback.** [llm.py](../house/llm.py) requests strict `response_format: json_schema` first. If a `llama.cpp` chat template rejects JSON-schema grammars with HTTP 400 (as Nanbeige does), it falls back to forced single-tool calling with the same schema.
+- **Loop detection and steering.** [loop-guard.mjs](../harness/pi/lib/loop-guard.mjs) tracks repeated identical tool calls, consecutive failing turns, edit stalls and repeated attempts to create scratch verification files under `--reviewer-tests`. It first steers the model with a targeted nudge, then aborts with a structured handoff if the loop persists.
+- **Checkpointing and escalation.** Unfinished work on a failed, timed-out or aborted attempt is saved to a worktree-local checkpoint ref (`git commit-tree`) without advancing `HEAD`, and restored if the task retries with unchanged dependencies. When a worker fails, Ewa can clarify the task or reassign it to another colleague. An unrecoverable failure stops active sibling workers while preserving already-completed sibling commits.
+- **Bounded review evidence.** [workspace.py](../house/workspace.py) builds final-review context with a changed-file inventory followed by implementation-first diff excerpts (reserving a smaller slice for test diffs) so large test files cannot crowd out the production code. If the final reviewer fails to return a valid verdict, it gets one retry with shorter evidence; a second failure stops the run as `review_failed` without granting approval.
 
-1. **Team roster (`config/agents.json`).** The [baseline profiles](../config/agents.json) define four workers, a team lead, and a final reviewer. The pipeline uses their stable IDs when assigning work, creating sessions, and recording events, and the Duck Studio UI lets the user edit names, specialties, and personas.
-2. **In-run office chat (`house/office.py`).** Colleagues use `send_message` and `read_messages` to ask about interfaces, request help or a second opinion, and keep waiting teammates responsive via idle auto-replies while recording every message to `events.jsonl`.
-3. **Peer & final review.** Colleagues peer-review diffs (with optional 2-turn peer debate), and the larger Inkling reviewer evaluates the candidate against acceptance test evidence and makes the final review decision, routing actionable findings back to the relevant task.
-4. **Observable & comparable runs (`house/compare.py`).** Run logs record agents, assignments, chat, tool calls, reviews, timing, token use, and commit IDs. Paired evaluations run identical briefs, settings, and checks with and without personas to compare acceptance rate, elapsed time, token use, rework, and peer-review influence.
-5. **Duck Studio Web UI (`web/` & `house/web/`).** Displays the team at work in an isometric pixel-art studio loft, streams live runs over SSE, replays historical runs, inspects thinking/tool/LLM traces, browses candidate files and memory journals, launches/stops runs, and edits `config/agents.json`.
+## Running two models on one GPU
 
-## Persistent memory
+Live runs use a larger model for planning, conflict resolution and final review (Inkling 2 Mini) and a smaller model served across parallel slots for coding, chat and peer review (Nanbeige4.2-3B).
 
-Colleagues carry their history across projects and runs through a single append-only JSON Lines journal (`house/memory/`, enabled via `--memory [path]`, defaulting to `runs/memory.jsonl`). Deleting the file or passing a different path starts a fresh history. Both office events, explicit observations, and resulting memory updates are recorded so current memory can be rebuilt and replayed deterministically (`python3 -m house.memory [path] [--replay-until ID]`).
+With `--manage-servers`, [servers.py](../house/servers.py) swaps `llama-server` processes across phases on a single GPU:
 
-1. **Record the audience and delivery.** Each event has an ordered ID, a run and project label, an author, an audience, and any commit or test evidence. Only members of the audience can observe or cite the event. An observation records when a colleague actually receives or reads it.
-2. **Update each person's perspective.** At run end, colleagues update private recollections from their newly observed events via LLM reflection (reusing whichever model server is already loaded, with deterministic fallback or `--no-memory-reflection`). Relationship notes are keyed by `(observer, coworker)` and cite original event IDs. Each observation is counted once. One-off incidents remain recollections until independent evidence supports a pattern. Technical confidence and working comfort change independently.
-3. **Give the agent relevant context.** At planning, session start, rework, office chat, and review, `build_context()` sends a bounded private memory section prioritizing current collaborators, open commitments, recent observed exchanges, and keyword-matched resolved incidents — using only the agent's own private notes and events they personally observed.
-4. **Interrupt loops during work.** Implemented in `harness/pi/lib/loop-guard.mjs` (wired into `harness/pi/worker.mjs`): tracks whether each turn edits the worktree or yields a new observation, steers repeated no-progress calls toward a concrete next action, and aborts with a blocker handoff if the loop persists.
+```text
+Inkling (plan) → stop → Nanbeige (work + peer review, kept warm across rework) → stop → Inkling (final review)
+```
+
+Each server runs in its own process group, waits on `/health` until ready and tears down cleanly before the next model claims VRAM. See [docs/model-experiments.md](model-experiments.md) for the RTX 3090 VRAM and throughput measurements, and [docs/live.md](live.md) for CLI flags.
+
+## Team simulation and persistent memory
+
+- **Roster ([config/agents.json](../config/agents.json)).** Defines four workers, a team lead and a final reviewer with stable IDs, specialties and persona prompts. Personas can be disabled with `--no-personas`, and [house/compare.py](../house/compare.py) runs paired with/without-persona evaluations on the same brief.
+- **In-run office chat ([office.py](../house/office.py)).** A local loopback HTTP mailbox exposes `send_message` and `read_messages` to Pi workers so colleagues can ask interface questions during a run. Idle teammates auto-reply via the worker model while every exchange is logged to `events.jsonl`.
+- **Cross-project memory ([house/memory/](../house/memory/)).** Enabled with `--memory`, an append-only JSONL journal records events with explicit audiences plus separate observation records when an agent actually reads them. At run end, each colleague reflects on newly observed events (LLM reflection with deterministic fallback) to update private recollections and per-coworker `(technical, comfort)` relationship notes citing source event IDs. Before each phase, `build_context()` assembles a bounded private memory block using only what that colleague personally observed, prioritizing current collaborators, open commitments, recent exchanges and keyword-matched history. The full state can be replayed to any event ID with `python3 -m house.memory`.
+
+## Observability, benchmarks and Duck Studio
+
+Every live run writes structured artifacts to its output directory:
+
+- `events.jsonl`: ordered timeline of phases, task transitions, colleague statuses, office messages, reviews and usage.
+- `llm-calls.ndjson`: direct Python LLM calls with prompts, reasoning, parsed outputs, HTTP timings and fallbacks.
+- `worker-logs/worker-*.ndjson`: per-attempt Pi transcripts, streamed TTFT, tool calls and compaction events.
+- `report.json`: final status, commit SHA, task graph, review history and token breakdown.
+
+The local web server ([house/web/](../house/web/)) serves the Duck Studio UI ([web/](../web/)), streams active runs over SSE with resumable cursors, browses candidate files and memory journals, and restricts mutating requests to loopback `Host`/`Origin` headers with `application/json`.
+
+The benchmark harness ([eval/](../eval/README.md)) wraps live runs with a 45-minute wall-clock cap, GPU power/VRAM sampling (`gpu-samples.csv`), post-run telemetry aggregation ([telemetry.py](../eval/telemetry.py)) and an independent offline grader ([grade.py](../eval/grade.py)) that checks both the visible acceptance suite and a private held-out suite that agents never see.
+
+For fast local testing without model weights or a GPU, `--backend scripted` runs a deterministic checkout simulation and `--backend pi` pairs the scripted planner/reviewer with live or fake OpenAI-compatible Pi workers.
