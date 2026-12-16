@@ -5,6 +5,7 @@ import re
 import shlex
 import subprocess
 
+from ..environment import EnvironmentSetupError
 from ..llm import LLMError, chat_json
 from ..orchestrator import Finding, Task
 from ..runtime import terminate_process_group
@@ -27,9 +28,9 @@ def _combine_output(stdout, stderr) -> str:
     return '\n'.join(parts)
 
 
-def run_check_command(cmd: str, path: Path, timeout: float) -> tuple[int, str]:
+def run_check_command(cmd: str, path: Path, timeout: float, env: dict[str, str] | None = None) -> tuple[int, str]:
     with subprocess.Popen(
-        cmd, shell=True, cwd=path, env={**os.environ, 'CANDIDATE_DIR': str(path)},
+        cmd, shell=True, cwd=path, env={**os.environ, 'CANDIDATE_DIR': str(path), **(env or {})},
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         encoding='utf-8', errors='replace',
         start_new_session=os.name == 'posix',
@@ -111,7 +112,14 @@ def run_acceptance_check(backend, path: Path) -> list[Finding]:
     else:
         if '{candidate}' in cmd:
             cmd = cmd.replace('{candidate}', shlex.quote(str(path)))
-        returncode, output = run_check_command(cmd, path, backend.config.check_timeout)
+        try:
+            packages = backend.environment.prepare(path) if backend.config.allow_exec else None
+        except EnvironmentSetupError as error:
+            returncode, output = 125, f'Worker environment setup blocked: {error}'
+        else:
+            returncode, output = run_check_command(
+                cmd, path, backend.config.check_timeout, backend.environment.check_env(path, packages),
+            )
         bounded = output[:8000]
         backend.last_check = {'command': cmd, 'returncode': returncode, 'output': bounded}
     passed = returncode == 0
@@ -158,6 +166,20 @@ def run_escalation(backend, brief: str, task: Task, error_msg: str, round_number
         f'Other available workers:\n{other_lines}\n\n'
         f'Worker failure:\n{error_msg[:3000]}'
     )
+    recovery_notes = []
+    attempt = next((att for att in reversed(backend.attempts.values()) if att.task_id == task.id), None)
+    if attempt is not None:
+        if attempt.checkpoint:
+            files = backend.workspace.task_files(task.id, attempt.checkpoint)
+            recovery_notes.append(
+                f'The unfinished edits are checkpointed and will be restored if the dependencies '
+                f'are unchanged. Changed files: {", ".join(files)[:600]}.'
+            )
+        if attempt.last_failed_command:
+            check = attempt.last_failed_command
+            recovery_notes.append(f'Last failed command: {check["command"]}\n{check["output"]}')
+    if recovery_notes:
+        user_prompt += '\n\n' + '\n'.join(recovery_notes)
     if mem := backend.memory_bridge.block(
         lead.id, collaborators=[w.id for w in backend.roster.workers], task_text=task.description,
     ):
@@ -167,7 +189,9 @@ def run_escalation(backend, brief: str, task: Task, error_msg: str, round_number
             lead,
             'A coding worker stalled or failed on a task. Decide whether to clarify the task '
             'for the current owner ("clarify"), reassign it to another available worker ("reassign"), '
-            'or stop the run ("abort") if recovery is impossible. Return JSON matching the schema.',
+            'or stop the run ("abort") if recovery is impossible. Use any checkpoint and failed check '
+            'to give the next worker a small, concrete first step and a verification step. '
+            'Return JSON matching the schema.',
             backend.config.personas,
         ),
         user_prompt,
@@ -209,6 +233,8 @@ def run_escalation(backend, brief: str, task: Task, error_msg: str, round_number
                 if action == 'reassign'
                 else f'Retry {task.id} cleanly and address prior failure: {error_msg[:300]}'
             )
+        if recovery_notes:
+            message += '\n\n' + '\n'.join(recovery_notes)
         if backend.office is not None:
             backend.office.post(lead.id, target_owner, 'handoff', message, task_id=task.id)
     else:

@@ -34,17 +34,23 @@ class PiAttempt:
     handoff: str | None = None
     agent_id: str | None = None
     usage: dict[str, int] | None = None
+    stop_reason: str | None = None
+    context_tokens: int | None = None
+    last_failed_command: dict[str, str] | None = None
+    checkpoint: str | None = None
+    setup_requested: bool = False
 
 
 class PiRunner:
     def __init__(self, config: PiConfig, output: Path, *, resume: bool = True,
                  max_turns: int | None = None, allow_exec: bool = True,
-                 exec_timeout: float | None = None):
+                 exec_timeout: float | None = None, reviewer_tests: bool = False):
         output = Path(output)
         self.config = config
         self.resume = resume
         self.max_turns = max_turns
         self.allow_exec = allow_exec
+        self.reviewer_tests = reviewer_tests
         self.exec_timeout = exec_timeout
         self.logs = output / 'worker-logs'
         self.logs.mkdir(parents=True, exist_ok=True)
@@ -67,7 +73,8 @@ class PiRunner:
 
     def run(self, task, path, feedback, *, system_prompt: str | None = None,
             agent_id: str | None = None, office_url: str | None = None,
-            teammates: list[str] | None = None, brief: str | None = None):
+            teammates: list[str] | None = None, brief: str | None = None,
+            python_packages: Path | None = None, dependency_setup: bool = False):
         path = Path(path)
         with self._lock:
             self._counter += 1
@@ -99,12 +106,23 @@ class PiRunner:
             'context_window': self.config.context_window,
             'max_tokens': self.config.max_tokens,
         }
+        if self.reviewer_tests:
+            request['reviewer_tests'] = True
+        if getattr(task, 'owned_files', ()):
+            request['owned_files'] = list(task.owned_files)
         if brief is not None and brief.strip():
             request['brief'] = brief.strip()
         if self.max_turns is not None:
             request['max_turns'] = self.max_turns
+        check_command = getattr(task, 'check_command', None)
         if not self.allow_exec:
             request['allow_exec'] = False
+        elif check_command:
+            request['check_command'] = check_command
+        if self.allow_exec and dependency_setup:
+            request['dependency_setup'] = True
+        if self.allow_exec and python_packages is not None:
+            request['python_packages'] = str(python_packages)
         if self.exec_timeout is not None:
             request['exec_timeout_ms'] = int(self.exec_timeout * 1000)
         if system_prompt is not None:
@@ -137,15 +155,18 @@ class PiRunner:
         except (OSError, ValueError) as error:
             attempt.error = str(error)
         else:
-            attempt.status = 'completed'
+            attempt.status = 'setup_requested' if attempt.setup_requested else 'completed'
             return attempt
 
         attempt.status = 'failed'
+        with self._lock:
+            self.sessions.pop(task.id, None)
         diagnostic = read_file_tail(stderr)
         detail = f'{attempt.error}\n{diagnostic}' if diagnostic else attempt.error
         raise WorkerFailure(f'{detail}\nWorker logs: {stdout}, {stderr}', attempt=attempt)
 
     def _record_result(self, attempt: PiAttempt, result: dict) -> None:
+        attempt.setup_requested = result.get('setup_requested') is True
         turns = result.get('turns')
         if is_strict_int(turns):
             attempt.turns = turns
@@ -158,7 +179,17 @@ class PiRunner:
         usage = _parse_usage(result.get('usage'))
         if usage is not None:
             attempt.usage = usage
+        reason = result.get('stop_reason')
+        if isinstance(reason, str):
+            attempt.stop_reason = reason
+        last_failed_command = result.get('last_failed_command')
+        if isinstance(last_failed_command, dict) and all(
+            isinstance(last_failed_command.get(key), str) for key in ('command', 'output')
+        ):
+            attempt.last_failed_command = last_failed_command
         context_tokens = result.get('context_tokens')
+        if is_strict_int(context_tokens):
+            attempt.context_tokens = context_tokens
         oversized = (
             is_strict_int(context_tokens)
             and context_tokens >= int(self.config.context_window * 0.6)

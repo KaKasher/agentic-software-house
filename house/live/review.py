@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from ..llm import LLMError, chat_json, chat_text
-from ..orchestrator import Finding
+from ..orchestrator import Finding, ReviewFailure
 from ..roster import AgentProfile
 from ..runtime import truncate_text
 from .prompts import (
@@ -159,6 +159,8 @@ def run_peer_review(backend, brief: str, round_tasks: list[str], commits: dict[s
         if not diff.strip():
             return PeerComment(task_id, False, ['Task produced no file changes.'], reviewer_id=reviewer.id), []
         desc = task.description if task is not None else task_id
+        if backend.config.reviewer_tests:
+            desc += ' The final reviewer owns tests. Review production behavior only.'
         user_prompt = f'Project brief:\n{brief}\n\nTask {task_id}:\n{desc}\n\nDiff:\n{diff}'
         if mem := backend.memory_bridge.block(
             reviewer.id, collaborators=[owner_id] if owner_id else (), task_text=desc,
@@ -233,14 +235,19 @@ def run_final_review(backend, brief: str, path: Path) -> list[Finding]:
         criteria = '\n'.join(f'- {item}' for item in backend.acceptance_criteria) or '- (none)'
         task_lines = '\n'.join(f'- {task.id}: {task.description}' for task in backend.tasks)
         check_info = json.dumps(backend.last_check, indent=2) if backend.last_check else 'Not run.'
+        if backend.config.reviewer_tests:
+            check_info += ('\nYou own tests. Never ask workers to write tests. Attribute a failed assertion '
+                           'to a worker only if it follows from the brief. If your test is wrong, '
+                           'do not ask workers to change correct code to match it. Return no findings for that test.')
         peer_lines = [
             _format_peer_line(t.id, c)
             for t in backend.tasks if (c := backend.peer_comments.get(t.id)) is not None
+            and (c.approved or c.comments)
         ]
         user_prompt = (
             f'Project brief:\n{brief}\n\nAcceptance criteria:\n{criteria}\n\nTasks:\n{task_lines}\n\n'
             f'Check result:\n{check_info}\n\nPeer review:\n{chr(10).join(peer_lines) or "- (none)"}\n\n'
-            f'Candidate diff:\n{backend.workspace.candidate_diff()}'
+            f'Candidate diff:\n{backend.workspace.review_evidence()}'
         )
         if mem := backend.memory_bridge.block(
             reviewer.id, collaborators=[t.owner for t in backend.tasks if t.owner], task_text=brief,
@@ -250,17 +257,36 @@ def run_final_review(backend, brief: str, path: Path) -> list[Finding]:
             with_persona(
                 reviewer,
                 'You are the final reviewer deciding whether the integrated candidate satisfies the '
-                'project brief and acceptance criteria. Accept if requirements are met; otherwise '
+                'project brief and acceptance criteria. Only flag concrete requirement violations supported '
+                'by code or check evidence. Excerpt omissions, cosmetic issues and unsupported peer flags '
+                'are not defects. Accept if requirements are met; otherwise '
                 'return actionable findings mapped to task IDs as JSON matching the schema.',
                 backend.config.personas,
             ),
             user_prompt,
         )
-        data = chat_json(
-            backend.config.planner, messages, 'final_review', FINAL_REVIEW_SCHEMA,
-            on_usage=backend.usage_cb('review', reviewer.id),
-            on_trace=backend.trace_cb('review', reviewer.id),
-        )
+        for attempt in (1, 2):
+            try:
+                data = chat_json(
+                    backend.config.planner, messages, 'final_review', FINAL_REVIEW_SCHEMA,
+                    on_usage=backend.usage_cb('review', reviewer.id),
+                    on_trace=backend.trace_cb('review', reviewer.id),
+                )
+                if type(data.get('accepted')) is not bool or not isinstance(data.get('findings'), list):
+                    raise LLMError('Final review did not supply a verdict and findings')
+                break
+            except LLMError as error:
+                backend.events.record('review_error', agent_id=reviewer.id, round_number=backend._round,
+                                      data={'attempt': attempt, 'error': str(error), 'retry': attempt == 1})
+                if attempt == 2:
+                    raise ReviewFailure(str(error)) from error
+                backend.emit('Final review unavailable. Retrying once with shorter evidence.')
+                messages = make_messages(
+                    messages[0]['content'],
+                    f'Return a concise verdict with at most three concrete defects.\nBrief:\n{brief}\n'
+                    f'Criteria:\n{criteria}\nTask IDs: {", ".join(t.id for t in backend.tasks)}\n'
+                    f'Check result:\n{check_info[:1500]}\n{backend.workspace.review_evidence(max_chars=12000)}',
+                )
         accepted = bool(data.get('accepted'))
         valid_ids, fallback_id = {task.id for task in backend.tasks}, backend.tasks[-1].id
         findings = []
@@ -269,6 +295,8 @@ def run_final_review(backend, brief: str, path: Path) -> list[Finding]:
                 raw_id = item.get('task_id')
                 tid = raw_id if isinstance(raw_id, str) and raw_id in valid_ids else fallback_id
                 findings.append(Finding(tid, msg))
+        if backend.config.reviewer_tests and backend.last_check['returncode'] and not findings:
+            raise ReviewFailure('Reviewer tests failed without a supported implementation finding')
         if not accepted and not findings:
             findings.append(Finding(fallback_id, 'Final reviewer rejected candidate without specific findings.'))
         approved = accepted and not findings

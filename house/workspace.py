@@ -11,6 +11,14 @@ from .runtime import truncate_text
 _TRUNCATED = '\n...[truncated]'
 _SKIP_NAMES = frozenset({'.git', '__pycache__'})
 _CACHE_EXCLUDES = '__pycache__/\n*.py[cod]\n.pytest_cache/\n.mypy_cache/\n'
+_CHECKPOINT_REF = 'refs/worktree/house-checkpoint'
+
+
+def is_test_path(name: str) -> bool:
+    path = Path(name.lower())
+    return (bool({'test', 'tests', '__tests__'}.intersection(path.parts))
+            or path.name in {'tests.py', 'test.py', 'conftest.py'}
+            or path.name.startswith('test_') or path.stem.endswith(('_test', '.test', '.spec')))
 
 
 class GitConflict(Exception):
@@ -50,6 +58,7 @@ class Workspace:
         self._tasks: dict[str, Path] = {}
         self._bases: dict[str, str] = {}
         self._commits: dict[str, str] = {}
+        self._checkpoints: dict[str, tuple[str, str]] = {}
         self._touched_files: dict[str, set[str]] = {}
         self._new_worktree(self.candidate)
 
@@ -137,8 +146,41 @@ class Workspace:
                 self._git(path, 'reset', '--hard', '-q', prev_head, check=False)
             raise
         self._tasks[task_id] = path
-        self._bases[task_id] = self._git(path, 'rev-parse', 'HEAD').stdout.strip()
+        base = self._git(path, 'rev-parse', 'HEAD').stdout.strip()
+        self._bases[task_id] = base
+        checkpoint = self._checkpoints.get(task_id)
+        if checkpoint is not None and checkpoint[0] == base:
+            self._git(path, 'read-tree', '--reset', '-u', checkpoint[1])
+            self._git(path, 'reset', '-q', 'HEAD')
         return path
+
+    def unassigned_changes(self, path: Path, owned_files: tuple[str, ...]) -> list[str]:
+        # Include shell writes, deletions, staged edits and untracked files.
+        changed = self._git(path, 'diff', '--no-renames', '--name-only', '-z', 'HEAD').stdout
+        added = self._git(path, 'ls-files', '--others', '--exclude-standard', '-z').stdout
+        return sorted(set((changed + added).split('\0')) - {''} - set(owned_files))
+
+    def checkpoint_task(self, task_id: str, *, owned_files: tuple[str, ...] = ()) -> str | None:
+        """Save unfinished changes as a worktree-local ref without advancing HEAD."""
+        path = self._tasks[task_id]
+        base = self._git(path, 'rev-parse', 'HEAD').stdout.strip()
+        try:
+            self._git(path, 'add', '-A')
+            if owned_files:
+                staged = self._git(path, 'diff', '--cached', '--no-renames', '--name-only', '-z').stdout
+                outside = set(staged.split('\0')) - {''} - set(owned_files)
+                if outside:
+                    self._git(path, '--literal-pathspecs', 'reset', '-q', 'HEAD', '--', *outside)
+            tree = self._git(path, 'write-tree').stdout.strip()
+            if tree == self._git(path, 'rev-parse', 'HEAD^{tree}').stdout.strip():
+                return None
+            commit = self._git(path, 'commit-tree', tree, '-p', base,
+                               '-m', 'Unfinished task checkpoint').stdout.strip()
+            self._git(path, 'update-ref', _CHECKPOINT_REF, commit)
+            self._checkpoints[task_id] = (base, commit)
+            return commit
+        finally:
+            self._git(path, 'reset', '-q', 'HEAD')
 
     def commit_task(self, task_id) -> str:
         path = self._tasks[task_id]
@@ -154,6 +196,7 @@ class Workspace:
         self._touched_files.setdefault(task_id, set()).update(
             self._changed_files(self._bases[task_id], commit)
         )
+        self._checkpoints.pop(task_id, None)
         return commit
 
     def task_diff(self, task_id: str, commit: str | None = None, *, max_chars: int = 16000) -> str:
@@ -174,6 +217,35 @@ class Workspace:
             return sorted(self._touched_files[task_id])
         target = commit if commit is not None else self._commits[task_id]
         return self._changed_files(self._bases[task_id], target)
+
+    def review_evidence(self, *, max_chars: int = 24000) -> str:
+        """Show the changed paths and share the diff budget across implementation files first."""
+        head = self._git(self.candidate, 'rev-parse', 'HEAD').stdout.strip()
+        paths = self._changed_files(self.seed, head)
+        if not paths:
+            return 'No changed files.'
+
+        paths.sort(key=is_test_path)
+        inventory = _bound_text('Changed files:\n' + '\n'.join(paths), max_chars // 5)
+        chunks = [inventory, 'Diff excerpts (omitted lines are not evidence of missing code):']
+        remaining = max_chars - sum(len(chunk) + 1 for chunk in chunks)
+        # Limit git invocations even for large generated trees. Literal pathspecs keep filenames inert.
+        shown = paths[:64]
+        sources = sum(not is_test_path(name) for name in shown)
+        for i, name in enumerate(shown):
+            if remaining < 100:
+                break
+            if i < sources:
+                reserve = remaining // 6 if sources < len(shown) else 0
+                limit = (remaining - reserve) // (sources - i)
+            else:
+                limit = remaining // (len(shown) - i)
+            diff = self._git(self.repo, '--literal-pathspecs', 'diff', '--no-color', '--no-renames',
+                             self.seed, head, '--', name).stdout
+            chunk = _bound_text(diff, limit)
+            chunks.append(chunk)
+            remaining -= len(chunk) + 1
+        return _bound_text('\n'.join(chunks), max_chars)
 
     def candidate_diff(self, *, max_chars: int = 24000) -> str:
         diff = self._git(self.candidate, 'diff', '--no-color', self.seed, 'HEAD').stdout

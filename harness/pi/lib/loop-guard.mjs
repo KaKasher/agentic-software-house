@@ -1,4 +1,6 @@
-import { canonicalJson, formatAction, toolResultText } from './request.mjs';
+import { basename, resolve } from 'node:path';
+
+import { canonicalJson, formatAction, toolFailed, toolResultText } from './request.mjs';
 
 function safeAbort(session) {
   void Promise.resolve(session.abort()).catch(() => {});
@@ -10,7 +12,10 @@ function safeSteer(session, message) {
 
 export class LoopGuard {
   constructor() {
+    this.written = new Set();
+    this.verificationRedirected = false;
     this.seenObservations = new Set();
+    this.inspectedFiles = new Set();
     this.pendingArgs = new Map();
     this.noProgressTurns = 0;
     this.consecutiveErrorTurns = 0;
@@ -25,9 +30,11 @@ export class LoopGuard {
     this.turnTools = 0;
     this.turnProgress = false;
     this.turnMutated = false;
+    this.turnInspectedNewFile = false;
     this.turnSucceeded = false;
     this.turnRepeated = null;
     this.turnLastErrorTool = null;
+    this.blockedVerification = false;
   }
 
   onTurnStart() {
@@ -35,29 +42,45 @@ export class LoopGuard {
   }
 
   onToolStart(event) {
-    this.pendingArgs.set(event.toolCallId, event.args);
+    let args = event.args;
+    if (event.toolName === 'ls' || (event.toolName === 'read' && typeof args?.path === 'string')) {
+      args = { ...args, path: resolve(args?.path || '.') };
+    }
+    this.pendingArgs.set(event.toolCallId, args);
   }
 
   onToolEnd(event) {
     this.turnTools += 1;
-    const canonicalArgs = canonicalJson(this.pendingArgs.get(event.toolCallId));
+    const args = this.pendingArgs.get(event.toolCallId);
+    const canonicalArgs = canonicalJson(args);
     this.pendingArgs.delete(event.toolCallId);
 
     const isFileWrite = event.toolName === 'edit' || event.toolName === 'write';
-    if (!event.isError) {
+    const failed = toolFailed(event);
+    if (!failed) {
       this.turnSucceeded = true;
       if (isFileWrite) this.turnMutated = true;
+      if (event.toolName === 'read' && args?.path && !this.inspectedFiles.has(args.path)) {
+        this.inspectedFiles.add(args.path);
+        this.turnInspectedNewFile = true;
+      }
     } else {
       this.turnLastErrorTool = event.toolName;
     }
 
-    if (!event.isError && isFileWrite) {
+    if (!failed && isFileWrite) {
+      if (args?.path) this.written.add(resolve(args.path));
+      this.verificationRedirected = false;
       this.seenObservations.clear();
       this.turnProgress = true;
       return;
     }
 
-    const key = JSON.stringify([event.toolName, canonicalArgs, Boolean(event.isError), toolResultText(event.result)]);
+    const result = toolResultText(event.result);
+    if (failed && isFileWrite && args?.path && result.includes('Outside your assignment.')) {
+      this.blockedVerification ||= /(?:^|[_.-])(tests?|verify|verification|sanity|smoke|check|sample|fixture)(?:[_.-]|$)|\.(json|csv)$/i.test(basename(args.path));
+    }
+    const key = JSON.stringify([event.toolName, canonicalArgs, Boolean(failed), result]);
     if (!this.seenObservations.has(key)) {
       this.seenObservations.add(key);
       this.turnProgress = true;
@@ -67,6 +90,23 @@ export class LoopGuard {
   }
 
   onTurnEnd(status, request, session, emit) {
+    if (request.reviewer_tests && this.blockedVerification
+        && request.owned_files.every(path => this.written.has(resolve(path)))) {
+      // Hand the implementation to the normal review gates. This is never approval.
+      if (this.verificationRedirected) {
+        status.review_ready = true;
+        emit({ type: 'review_handoff', turn: status.turns });
+        safeAbort(session);
+      } else {
+        this.verificationRedirected = true;
+        status.loop_redirects += 1;
+        emit({ type: 'verification_redirect', turn: status.turns });
+        safeSteer(session, 'The reviewer runs all checks. Stop creating verification files. '
+          + 'If implementation is complete, reply now with a brief summary. Otherwise finish only the assigned code.');
+      }
+      this.resetTurn();
+      return;
+    }
     if (this.turnTools === 0) {
       this.resetTurn();
       return;
@@ -86,7 +126,7 @@ export class LoopGuard {
       this.consecutiveErrorTurns += 1;
     }
 
-    if (this.turnMutated) {
+    if (this.turnMutated || this.turnInspectedNewFile) {
       this.turnsWithoutEdit = 0;
       this.stallRedirected = false;
     } else {

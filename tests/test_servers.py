@@ -308,6 +308,16 @@ class ServerManagerTests(unittest.TestCase):
         self.assertIn('-ctk', nb_custom_kv.command)
         self.assertIn('q8_0', nb_custom_kv.command)
 
+        no_thinking = nanbeige_spec(root, workers=2, kv_quant='q8_0', disable_thinking=True)
+        command = no_thinking.command
+        self.assertEqual(command[command.index('-c') + 1], '65536')
+        self.assertEqual(command[command.index('-np') + 1], '2')
+        self.assertEqual(command[command.index('-ctk') + 1], 'q8_0')
+        self.assertEqual(command[command.index('-ctv') + 1], 'q8_0')
+        self.assertEqual(command[command.index('--chat-template-kwargs') + 1], '{"enable_thinking":false}')
+        self.assertIn('--no-reasoning-preserve', command)
+        self.assertNotIn('--reasoning-budget', command)
+
         ink = inkling_spec(root)
         self.assertEqual(ink.name, 'inkling')
         self.assertEqual(ink.base_url, 'http://127.0.0.1:8082')

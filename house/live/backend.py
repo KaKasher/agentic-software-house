@@ -4,6 +4,7 @@ from pathlib import Path
 import time
 
 from ..events import EventLog
+from ..environment import EnvironmentSetupError, RunEnvironment
 from ..llm import Endpoint, LLMError, chat_text
 from ..memory import MemoryJournal
 from ..office import OfficeMessage, OfficeServer
@@ -24,6 +25,7 @@ from .prompts import (
     with_persona,
 )
 from .review import PeerComment, resolve_merge_conflict, run_final_review, run_peer_review
+from .reviewer_tests import run_reviewer_tests
 from .status import ColleagueStatusTracker
 
 
@@ -45,6 +47,9 @@ class LiveConfig:
     exec_timeout: float | None = None
     peer_debate: bool = True
     escalate_with_planner: bool = False
+    fixed_plan: dict | None = None
+    reviewer_tests: bool = False
+    reviewer_suite: str | None = None
 
 
 class LiveBackend:
@@ -57,6 +62,10 @@ class LiveBackend:
                  project_name: str | None = None,
                  run_id: str | None = None,
                  emit=print):
+        if config.reviewer_suite is not None and not config.reviewer_tests:
+            raise ValueError('A fixed suite requires reviewer testing')
+        if config.reviewer_tests and (config.allow_exec or config.check_command):
+            raise ValueError('Reviewer testing requires worker execution and external checks disabled')
         self.config = config
         self.workspace = workspace
         self.servers = servers
@@ -74,13 +83,15 @@ class LiveBackend:
         self._office_history: list[OfficeMessage] = []
         self.statuses = ColleagueStatusTracker(self.roster, self.events)
         self._round: int | None = None
+        self._aborting = False
         self._brief: str = ''
         self.emit = emit
+        self.environment = RunEnvironment(workspace.output, emit)
         w = config.worker
         self.context_window = w.context_window
         self.runner = PiRunner(
             w, workspace.output, resume=config.resume_sessions, max_turns=config.max_turns,
-            allow_exec=config.allow_exec, exec_timeout=config.exec_timeout,
+            allow_exec=config.allow_exec, exec_timeout=config.exec_timeout, reviewer_tests=config.reviewer_tests,
         )
         self.attempts = self.runner.attempts
         self.sessions = self.runner.sessions
@@ -130,6 +141,7 @@ class LiveBackend:
         self.statuses.round_number = round_number
 
     def abort(self) -> None:
+        self._aborting = True
         self.runner.abort()
 
     def set_idle(self) -> None:
@@ -142,6 +154,8 @@ class LiveBackend:
 
     def before_phase(self, phase: str) -> None:
         self.events.record('phase_changed', round_number=self._round, data={'phase': phase})
+        if phase == 'plan' and self.config.fixed_plan is not None:
+            return
         if self.servers is not None:
             self.servers.ensure(PHASE_TARGET[phase])
 
@@ -223,8 +237,18 @@ class LiveBackend:
             return None
 
     def plan(self, brief: str) -> list[Task]:
+        return self.plan_for_workers(brief, self.config.max_workers)
+
+    def plan_for_workers(self, brief: str, worker_slots: int) -> list[Task]:
         self._brief = brief
-        return run_planning(self, brief)
+        if self.config.allow_exec:
+            path = self.workspace.candidate
+            self.environment.capabilities = self.environment.probe(path)
+            packages = self.environment.prepare(path)
+            if packages is not None:
+                self.environment.capabilities = self.environment.probe(path, packages)
+            self.events.record('environment_probed', data=self.environment.capabilities)
+        return run_planning(self, brief, worker_slots)
 
     def work(self, task, path, feedback):
         worker = self._task_worker(task)
@@ -233,7 +257,18 @@ class LiveBackend:
             self.servers.ensure('worker')
         tool_instruction = PI_TOOL_INSTRUCTION_EXEC if self.config.allow_exec else PI_TOOL_INSTRUCTION
         persona = worker.prompt_text(enabled=self.config.personas)
+        if self.config.reviewer_tests:
+            # General personas ask for checks even when the worker cannot execute them.
+            persona = f'You are {worker.name}.' if self.config.personas else ''
+            tool_instruction = (
+                'Implement only the assigned production files. Use ls and read to inspect code, '
+                'then write or edit. You may read back your changes. The final reviewer handles '
+                'all testing. Never create tests, verification scripts, sample data or scratch files. '
+                'Once implementation is complete, stop using tools and summarize the changes.'
+            )
         system_prompt = f'{persona}\n\n{tool_instruction}' if persona else None
+        if self.config.reviewer_tests and not persona:
+            system_prompt = tool_instruction
         if self.memory is not None:
             self.memory_bridge.observe(worker.id, [
                 self.memory_bridge.plan_journal_id,
@@ -254,17 +289,63 @@ class LiveBackend:
         attempt = None
         self.statuses.start_task(worker.id, task.id)
         try:
+            packages = self.environment.prepare(path) if self.config.allow_exec else None
+            setup_enabled = self.config.allow_exec
+            prepared = {packages}
             with self.office.busy(worker.id) if office_active else nullcontext():
-                attempt = self.runner.run(
-                    task, path, feedback, system_prompt=system_prompt,
-                    agent_id=worker.id, office_url=office_url, teammates=teammates,
-                    brief=self._brief[:2000] if self._brief else None,
-                )
+                while True:
+                    attempt = self.runner.run(
+                        task, path, feedback, system_prompt=system_prompt,
+                        agent_id=worker.id, office_url=office_url, teammates=teammates,
+                        brief=self._brief[:4000] if self._brief else None,
+                        python_packages=packages, dependency_setup=setup_enabled,
+                    )
+                    if attempt is None or not attempt.setup_requested:
+                        break
+                    if attempt.usage:
+                        self.events.record_usage(attempt.usage, phase='work', agent_id=worker.id)
+                    attempt = None
+                    packages = self.environment.prepare(path)
+                    setup_enabled = packages not in prepared
+                    prepared.add(packages)
+                    self.events.record('dependencies_prepared', agent_id=worker.id, task_id=task.id,
+                                       round_number=self._round,
+                                       data={'environment': packages.name if packages else None})
+                    setup_result = (
+                        'Declared Python dependencies are ready. Continue from the existing files.'
+                        if setup_enabled else
+                        'The manifest resolves to the current environment. Continue with the available tools.'
+                    )
+                    feedback = [*feedback, setup_result]
+            if task.owned_files:
+                outside = self.workspace.unassigned_changes(path, task.owned_files)
+                if outside:
+                    message = (f'Changes outside task ownership: {outside[:10]}. '
+                               f'Only edit {list(task.owned_files)}.')
+                    if attempt is not None:
+                        attempt.status = 'failed'
+                        attempt.error = attempt.handoff = message
+                    raise WorkerFailure(message, attempt=attempt)
+        except EnvironmentSetupError as error:
+            checkpoint = self.workspace.checkpoint_task(task.id, owned_files=task.owned_files)
+            message = f'Worker environment setup blocked: {error}'
+            self.events.record('task_failed', agent_id=worker.id, task_id=task.id,
+                               round_number=self._round, data={'error': message, 'checkpoint': checkpoint})
+            raise WorkerFailure(message) from error
         except WorkerFailure as error:
             attempt = error.attempt
+            if attempt is not None and (
+                self._aborting or attempt.stop_reason == 'length' or attempt.handoff
+                or (attempt.error or '').startswith(('Pi reached the ', 'Pi worker timed out'))
+            ):
+                attempt.checkpoint = self.workspace.checkpoint_task(task.id, owned_files=task.owned_files)
             self.events.record(
                 'task_failed', agent_id=worker.id, task_id=task.id,
-                round_number=self._round, data={'error': str(error)[:1000]},
+                round_number=self._round, data={
+                    'error': str(error)[:1000],
+                    **({'stop_reason': attempt.stop_reason} if attempt and attempt.stop_reason else {}),
+                    **({'checkpoint': attempt.checkpoint} if attempt and attempt.checkpoint else {}),
+                },
             )
             raise
         finally:
@@ -291,6 +372,8 @@ class LiveBackend:
         return run_peer_review(self, brief, round_tasks, commits)
 
     def check(self, path: Path) -> list[Finding]:
+        if self.config.reviewer_tests:
+            return run_reviewer_tests(self, path)
         return run_acceptance_check(self, path)
 
     def review(self, brief: str, path: Path) -> list[Finding]:

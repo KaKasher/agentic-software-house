@@ -44,7 +44,7 @@ class FakeCompletions(BaseHTTPRequestHandler):
             reason = 'tool_calls'
         else:
             delta = {'content': reply[1]}
-            reason = 'stop'
+            reason = 'length' if reply[0] == 'length' else 'stop'
         chunks = []
         for data, finish in [({'role': 'assistant'}, None), (delta, None), ({}, reason)]:
             chunks.append({'id': f'reply_{turn}', 'object': 'chat.completion.chunk',
@@ -98,16 +98,263 @@ class FakeOffice(BaseHTTPRequestHandler):
         self._send_json({'messages': messages})
 
 
-def run_worker(worktree, payload):
+def run_worker(worktree, payload, *, env=None):
     return subprocess.run(
         ['node', str(ROOT / 'harness/pi/worker.mjs')], cwd=worktree,
         input=json.dumps(payload), capture_output=True, text=True, timeout=30,
+        env=env,
     )
 
 
 @unittest.skipUnless(os.environ.get('HOUSE_TEST_PI_HTTP') == '1',
                      'set HOUSE_TEST_PI_HTTP=1 after installing the Pi harness dependencies')
 class PiWorkerHTTPTests(unittest.TestCase):
+    def test_default_read_pages_large_files_and_accepts_explicit_offsets(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            path = Path(temp)
+            (path / 'source.txt').write_text(''.join(f'line-{index:03d}\n' for index in range(1, 200)))
+            server.requests = []
+            turns = {
+                1: ('tool', 'read', {'path': 'source.txt'}),
+                2: ('tool', 'read', {'path': 'source.txt', 'offset': 82, 'limit': 2}),
+            }
+            server.handler = lambda turn, request: turns.get(turn, ('text', 'Read both sections.'))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                proc = run_worker(path, {
+                    'task_id': 'inspect', 'description': 'Inspect two parts of the source file.',
+                    'feedback': [], 'allow_exec': False,
+                    'base_url': f'http://127.0.0.1:{server.server_port}',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            first = server.requests[1]['messages'][-1]['content']
+            second = server.requests[2]['messages'][-1]['content']
+            self.assertIn('line-081', first)
+            self.assertIn('offset=82', first)
+            self.assertNotIn('line-082', first)
+            self.assertIn('line-082\nline-083', second)
+            self.assertNotIn('line-084', second)
+
+    def test_reading_distinct_source_files_does_not_trigger_edit_stall(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            path = Path(temp)
+            for index in range(1, 7):
+                (path / f'interface-{index}.py').write_text(f'VALUE = {index}\n')
+            server.requests = []
+
+            def reply(turn, request):
+                if turn <= 6:
+                    return 'tool', 'read', {'path': f'interface-{turn}.py'}
+                if turn == 7:
+                    return 'tool', 'write', {'path': 'result.py', 'content': 'VALUE = 21\n'}
+                return 'text', 'Implemented the result.'
+
+            server.handler = reply
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                proc = run_worker(path, {
+                    'task_id': 'interfaces', 'description': 'Read the interfaces and write the result.',
+                    'feedback': [], 'allow_exec': False, 'stall_redirect_after': 2, 'stall_abort_after': 4,
+                    'base_url': f'http://127.0.0.1:{server.server_port}',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual((path / 'result.py').read_text(), 'VALUE = 21\n')
+            self.assertFalse(any(json.loads(line)['type'] == 'loop_handoff' for line in proc.stdout.splitlines()))
+
+    def test_dependency_request_pauses_with_the_manifest_preserved(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            worktree = Path(temp)
+            server.requests = []
+            turns = {
+                1: ('tool', 'write', {'path': 'requirements.lock', 'content': 'pytest==8.3.5\n'}),
+                2: ('tool', 'setup_dependencies', {}),
+            }
+            server.handler = lambda turn, request: turns.get(turn, ('text', 'Finished.'))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                proc = run_worker(worktree, {
+                    'task_id': 'dependencies', 'description': 'Declare pytest and request setup.',
+                    'feedback': [], 'dependency_setup': True,
+                    'base_url': f'http://127.0.0.1:{server.server_port}',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(len(server.requests), 2)
+            events = [json.loads(line) for line in proc.stdout.splitlines()]
+            self.assertTrue(events[-1]['setup_requested'])
+            self.assertEqual((worktree / 'requirements.lock').read_text(), 'pytest==8.3.5\n')
+
+    def test_reviewer_handoff_requires_all_assigned_files_and_repeated_verification(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            worktree = Path(temp)
+            server.requests = []
+            paths = ['one.py', '_sanity_check.py', 'verify.py', 'two.py', 'other_module.py',
+                     'verify.py', 'DAY.json']
+            server.handler = lambda turn, request: (
+                ('tool', 'write', {'path': paths[turn - 1], 'content': 'pass'})
+                if turn <= len(paths) else ('text', 'Unexpected extra request'))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                proc = run_worker(worktree, {
+                    'task_id': 'report', 'description': 'Implement report.', 'feedback': [],
+                    'owned_files': ['one.py', 'two.py'], 'allow_exec': False, 'reviewer_tests': True,
+                    'base_url': f'http://127.0.0.1:{server.server_port}',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(len(server.requests), len(paths))
+            self.assertNotIn('focused checks pass', str(server.requests[0]))
+            self.assertIn('The reviewer runs all checks', str(server.requests[-1]))
+            self.assertTrue(json.loads(proc.stdout.splitlines()[-1])['review_ready'])
+            self.assertEqual({p.name for p in worktree.iterdir()}, {'one.py', 'two.py'})
+
+    def test_fixed_assignment_blocks_another_tasks_file(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            worktree = Path(temp)
+            server.requests = []
+            server.handler = lambda turn, request: {
+                1: ('tool', 'write', {'path': 'reconcile.py', 'content': 'pass'}),
+                2: ('tool', 'write', {'path': 'report.py', 'content': 'pass'}),
+            }.get(turn, ('text', 'Report complete.'))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                proc = run_worker(worktree, {
+                    'task_id': 'report', 'description': 'Implement report.', 'feedback': [],
+                    'owned_files': ['report.py'], 'base_url': f'http://127.0.0.1:{server.server_port}',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn('Outside your assignment', proc.stdout)
+            self.assertFalse((worktree / 'reconcile.py').exists())
+            self.assertTrue((worktree / 'report.py').exists())
+
+    def test_zero_discovery_guides_worker_to_unittest_testcase(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            worktree = Path(temp)
+            server.requests = []
+            plain = 'class TestProcessor:\n    def test_one(self): pass\n'
+            (worktree / 'test_processor.py').write_text(plain)
+            fixed = 'import unittest\n' + plain.replace('TestProcessor:', 'TestProcessor(unittest.TestCase):')
+            server.handler = lambda turn, request: (
+                ('tool', 'write', {'path': 'test_processor.py', 'content': fixed})
+                if turn == 2 else ('text', 'Finished tests.'))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                proc = run_worker(worktree, {
+                    'task_id': 'processor', 'description': 'Test the processor.', 'feedback': [],
+                    'check_command': 'python3 -m unittest discover -s . -p test_processor.py -v',
+                    'base_url': f'http://127.0.0.1:{server.server_port}',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            checks = [e for e in map(json.loads, proc.stdout.splitlines()) if e['type'] == 'task_check']
+            self.assertEqual([e['success'] for e in checks], [False, True])
+            self.assertIn('unittest.TestCase', checks[0]['output'])
+            self.assertIn('Ran 1 test', checks[1]['output'])
+
+    def test_worker_repairs_a_failed_task_check_before_handoff(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            worktree = Path(temp)
+            server.requests = []
+            turns = {
+                1: ('tool', 'write', {'path': 'src/pricing.py', 'content': BUGGY}),
+                3: ('tool', 'write', {'path': 'src/pricing.py', 'content': UPDATED}),
+            }
+            server.handler = lambda turn, request: turns.get(turn, ('text', 'Finished pricing.py.'))
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                proc = run_worker(worktree, {
+                    'task_id': 'pricing', 'description': 'Implement the fee for nonempty orders.',
+                    'feedback': [],
+                    'check_command': 'python3 -c "from pricing import total; print(\'x\' * 20000); assert total([]) == 0"',
+                    'base_url': f'http://127.0.0.1:{server.server_port}',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            events = [json.loads(line) for line in proc.stdout.splitlines()]
+            checks = [event for event in events if event['type'] == 'task_check']
+            self.assertEqual([check['success'] for check in checks], [False, True])
+            self.assertIn('AssertionError', checks[0]['output'])
+            self.assertIn('The task check failed.', json.dumps(server.requests[2]['messages'][-1]['content']))
+            self.assertTrue(events[-1]['success'])
+
+    def test_compaction_retries_a_short_length_stop_in_the_same_worktree(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            worktree = Path(temp)
+            server.requests = []
+            draft = BUGGY + '# Pricing notes.\n' * 700
+
+            def reply(turn, request):
+                if turn == 1:
+                    return 'tool', 'write', {'path': 'pricing.py', 'content': draft}
+                if turn == 2:
+                    return 'length', 'I'
+                if turn == 3:
+                    return 'text', 'The pricing task has a partial draft in pricing.py.'
+                if turn == 4:
+                    return 'tool', 'edit', {
+                        'path': 'pricing.py', 'oldText': draft, 'newText': UPDATED,
+                    }
+                return 'text', 'Finished pricing.py.'
+
+            server.handler = reply
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                proc = run_worker(worktree, {
+                    'task_id': 'pricing', 'description': 'Finish the existing pricing draft.',
+                    'brief': 'Preserve the quoted total. ' * 500, 'feedback': [],
+                    'base_url': f'http://127.0.0.1:{server.server_port}',
+                    'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+                })
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual((worktree / 'pricing.py').read_text(encoding='utf-8'), UPDATED)
+            events = [json.loads(line) for line in proc.stdout.splitlines()]
+            compactions = [event for event in events if event['type'] == 'compaction_end']
+            self.assertEqual(len(compactions), 1)
+            self.assertEqual(compactions[0]['reason'], 'overflow')
+            self.assertTrue(compactions[0]['success'])
+            self.assertTrue(compactions[0]['will_retry'])
+            self.assertTrue(events[-1]['success'])
+
     def test_worker_executes_tools_from_streaming_completions(self):
         with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
             server.requests = []
@@ -563,6 +810,46 @@ class PiWorkerHTTPTests(unittest.TestCase):
                 self.assertIn('without editing any files', json.dumps(server.requests[2]['messages']))
                 self.assertEqual(stall_events[-1]['turns'], 4)
                 self.assertIn('4 consecutive turns without editing any files', stall_events[-1]['handoff'])
+            finally:
+                server.shutdown()
+                thread.join(timeout=5.0)
+
+    def test_run_command_fails_closed_without_bwrap_unless_opted_in(self):
+        with TemporaryDirectory() as temp, HTTPServer(('127.0.0.1', 0), FakeCompletions) as server:
+            worktree = Path(temp) / 'worktree'
+            worktree.mkdir()
+            (worktree / 'pricing.py').write_text(SEED, encoding='utf-8')
+            base_payload = {
+                'task_id': 'pricing',
+                'description': 'Run a check in the worktree.',
+                'feedback': [],
+                'base_url': f'http://127.0.0.1:{server.server_port}/v1',
+                'model': 'test-model', 'context_window': 8192, 'max_tokens': 512,
+            }
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                server.requests = []
+                server.handler = lambda turn, _req: (
+                    ('tool', 'run_command', {'command': 'python3 -c "print(123)"'})
+                    if turn == 1 else ('text', 'Done.')
+                )
+                no_bwrap_env = {**os.environ, 'HOUSE_BWRAP_BIN': '/nonexistent/bwrap'}
+                no_bwrap_env.pop('HOUSE_ALLOW_UNSANDBOXED_EXEC', None)
+                blocked = run_worker(worktree, base_payload, env=no_bwrap_env)
+                self.assertEqual(blocked.returncode, 1)
+                self.assertEqual(len(server.requests), 1)
+                blocked_res = json.loads(blocked.stdout.splitlines()[-1])
+                self.assertFalse(blocked_res['success'])
+                self.assertIn('Worker environment cannot start:', blocked_res['error'])
+                self.assertIn('HOUSE_ALLOW_UNSANDBOXED_EXEC=1', blocked_res['error'])
+
+                server.requests = []
+                opted_in_env = {**no_bwrap_env, 'HOUSE_ALLOW_UNSANDBOXED_EXEC': '1'}
+                allowed = run_worker(worktree, base_payload, env=opted_in_env)
+                self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+                self.assertIn('123', server.requests[1]['messages'][-1]['content'])
+                self.assertIn('HOUSE_ALLOW_UNSANDBOXED_EXEC=1', allowed.stderr)
             finally:
                 server.shutdown()
                 thread.join(timeout=5.0)

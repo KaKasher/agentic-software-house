@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from http.client import HTTPException
 import json
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -43,7 +44,8 @@ def normalize_base_url(value: str) -> str:
     return f'{url.scheme}://{netloc}{path or "/v1"}'
 
 
-def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[dict, str | None, dict | None]:
+def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None,
+                   measurement: dict | None = None) -> tuple[dict, str | None, dict | None]:
     url = f'{normalize_base_url(endpoint.base_url)}/chat/completions'
     request = Request(
         url,
@@ -53,10 +55,17 @@ def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[di
     )
     opener = opener_for_url(url)
     open_fn = opener.open if opener is not None else urlopen
+    started = time.monotonic()
+    if measurement is not None:
+        measurement['started_at'] = time.time()
     try:
         with (open_fn(request, timeout=endpoint.timeout) if endpoint.timeout is not None else open_fn(request)) as response:
             raw = response.read()
+            if measurement is not None:
+                measurement['http_status'] = response.status
     except HTTPError as error:
+        if measurement is not None:
+            measurement['http_status'] = error.code
         try:
             body = error.read(1000).decode('utf-8', errors='replace').strip()
         except OSError:
@@ -67,6 +76,9 @@ def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[di
     except (URLError, HTTPException, OSError) as error:
         detail = error.reason if isinstance(error, URLError) else error
         raise LLMError(f'Request to {url} failed: {detail}') from error
+    finally:
+        if measurement is not None:
+            measurement['duration_ms'] = (time.monotonic() - started) * 1000
 
     try:
         data = json.loads(raw.decode('utf-8'))
@@ -76,6 +88,10 @@ def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[di
         raise LLMError(f'Expected JSON object response from {url}, got {type(data).__name__}')
     raw_usage = data.get('usage')
     usage = raw_usage if isinstance(raw_usage, dict) else None
+    if measurement is not None:
+        for key in ('usage', 'timings'):
+            if isinstance(data.get(key), dict):
+                measurement[key] = data[key]
     if on_usage is not None and usage is not None:
         on_usage(usage)
 
@@ -87,6 +103,14 @@ def _post_chat_raw(endpoint: Endpoint, payload: dict, on_usage=None) -> tuple[di
     if not isinstance(message, dict):
         raise LLMError(f'Missing message in response from {url}')
     return message, choice.get('finish_reason'), usage
+
+
+def _traced_post(endpoint, payload, on_usage, requests):
+    measurement = None
+    if requests is not None:
+        measurement = {}
+        requests.append(measurement)
+    return _post_chat_raw(endpoint, payload, on_usage, measurement)
 
 
 def _extract_reasoning(message: dict) -> str | None:
@@ -157,12 +181,14 @@ def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
             'json_schema': {'name': schema_name, 'strict': True, 'schema': schema},
         },
     }
-    meta = {'model': endpoint.model, 'schema': schema_name, 'messages': messages}
+    requests = [] if on_trace is not None else None
+    meta = {'model': endpoint.model, 'schema': schema_name, 'messages': messages,
+            'context_window': endpoint.context_window, 'requests': requests}
     message = finish_reason = usage = content = None
     fallback = None
     try:
         try:
-            message, finish_reason, usage = _post_chat_raw(endpoint, payload, on_usage=on_usage)
+            message, finish_reason, usage = _traced_post(endpoint, payload, on_usage, requests)
             content = _require_content(message, finish_reason)
             parsed = _parse_json_object(content, finish_reason)
         except LLMError as error:
@@ -180,7 +206,7 @@ def chat_json(endpoint: Endpoint, messages: list[dict], schema_name: str,
                 }}],
                 'tool_choice': {'type': 'function', 'function': {'name': schema_name}},
             }
-            message, finish_reason, usage = _post_chat_raw(endpoint, tool_payload, on_usage=on_usage)
+            message, finish_reason, usage = _traced_post(endpoint, tool_payload, on_usage, requests)
             tool_calls = message.get('tool_calls')
             raw_args = None
             if isinstance(tool_calls, list) and tool_calls and isinstance(tool_calls[0], dict):
@@ -222,10 +248,12 @@ def chat_text(endpoint: Endpoint, messages: list[dict], *, temperature: float = 
         'temperature': temperature,
         'stream': False,
     }
-    meta = {'model': endpoint.model, 'messages': messages}
+    requests = [] if on_trace is not None else None
+    meta = {'model': endpoint.model, 'messages': messages,
+            'context_window': endpoint.context_window, 'requests': requests}
     message = finish_reason = usage = content = None
     try:
-        message, finish_reason, usage = _post_chat_raw(endpoint, payload, on_usage=on_usage)
+        message, finish_reason, usage = _traced_post(endpoint, payload, on_usage, requests)
         content = _require_content(message, finish_reason).strip()
     except LLMError as error:
         _emit_trace(

@@ -103,7 +103,8 @@ def sorted_attempts(attempts: dict) -> list[dict]:
 
 
 def start_managed_servers(stack: ExitStack, worker_ep: Endpoint, planner_ep: Endpoint,
-                          workers: int, *, dspark: bool, log_dir: Path, emit):
+                          workers: int, *, dspark: bool, log_dir: Path, emit,
+                          worker_kv_cache: str | None = None, worker_disable_thinking: bool = False):
     req_worker_port = _local_port(worker_ep.base_url, 8080)
     req_planner_port = _local_port(planner_ep.base_url, 8082)
     worker_port = pick_available_loopback_port(req_worker_port)
@@ -117,6 +118,7 @@ def start_managed_servers(stack: ExitStack, worker_ep: Endpoint, planner_ep: End
             REPO_ROOT, port=worker_port,
             workers=workers, context_per_slot=worker_ep.context_window,
             model_alias=worker_ep.model,
+            kv_quant=worker_kv_cache, disable_thinking=worker_disable_thinking,
         ),
         'planner': inkling_spec(
             REPO_ROOT, port=planner_port,
@@ -207,6 +209,10 @@ def add_live_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--check-timeout', type=float, default=DEFAULT_CHECK_TIMEOUT,
                         help=f'Acceptance check timeout in seconds (default: {int(DEFAULT_CHECK_TIMEOUT)})')
     add_worker_args(parser)
+    parser.add_argument('--pi-kv-cache', choices=('f16', 'q8_0', 'q4_0'),
+                        help='KV cache format for the managed worker server')
+    parser.add_argument('--pi-no-thinking', action='store_true',
+                        help='Disable thinking in templates that support it on the managed worker server')
     parser.add_argument('--planner-url', default=DEFAULT_PLANNER_URL,
                         help='Base URL of the planner/reviewer server')
     parser.add_argument('--planner-model', default=DEFAULT_PLANNER_MODEL,

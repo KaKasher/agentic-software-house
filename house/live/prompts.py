@@ -1,7 +1,7 @@
 from ..roster import AgentProfile
 
 PHASE_TARGET = {
-    'plan': 'planner', 'review': 'planner', 'conflict': 'planner', 'escalate': 'planner',
+    'plan': 'planner', 'review_tests': 'planner', 'review': 'planner', 'conflict': 'planner', 'escalate': 'planner',
     'work': 'worker', 'peer_review': 'worker',
 }
 
@@ -9,18 +9,22 @@ PI_TOOL_INSTRUCTION = (
     'Complete the task in your isolated Git worktree (the current directory). '
     'Use ls first; if the directory is empty, create new files directly here with write. '
     'Use read to inspect files, edit or write to implement changes (use write if edit fails on '
-    'ambiguous matches), verify with read, and reply with a brief plain-text summary.'
+    'ambiguous matches). Make small, focused edits, verify with read, and reply with a brief plain-text summary.'
 )
 
 PI_TOOL_INSTRUCTION_EXEC = (
     'Complete the task in your isolated Git worktree (the current directory). '
     'Use ls first; if the directory is empty, create new files directly here with write. '
     'Use read to inspect files, edit or write to implement changes (use write if edit fails on '
-    'ambiguous matches), verify with read or run_command (use python3 and stdlib unittest if '
-    'pytest is unavailable), and reply with a brief plain-text summary.'
+    'ambiguous matches). Make small, focused edits and run the task verification with run_command '
+    '(use python3 and stdlib unittest if pytest is unavailable). For new Python packages, declare '
+    'them in the project manifest and call setup_dependencies. Reply with a brief plain-text summary.'
 )
 
-ENV_FAILURE_MARKERS = ('Pi dependency unavailable', 'No such file or directory', 'Permission denied')
+ENV_FAILURE_MARKERS = (
+    'Pi dependency unavailable', 'No such file or directory', 'Permission denied',
+    'Worker environment cannot start', 'Worker environment setup blocked',
+)
 
 
 def _obj(**properties):
@@ -46,6 +50,7 @@ PLAN_SCHEMA = _obj(
         id={'type': 'string'}, description={'type': 'string'},
         depends_on=_STR_LIST, context_k={'type': 'integer', 'minimum': 1, 'maximum': 256},
         owner={'type': 'string'},
+        check_command={'type': ['string', 'null']},
     )},
     acceptance_criteria=_STR_LIST,
 )

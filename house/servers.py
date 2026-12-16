@@ -193,7 +193,7 @@ def pick_available_loopback_port(preferred: int, host: str = '127.0.0.1',
 
 def nanbeige_spec(root: Path, *, port: int = 8080, workers: int = 1, context_per_slot: int = 32768,
                   model_alias: str = 'Nanbeige4.2-3B', kv_quant: str | None = None,
-                  reasoning_budget: int = 1024) -> ServerSpec:
+                  reasoning_budget: int = 1024, disable_thinking: bool = False) -> ServerSpec:
     if workers < 1 or context_per_slot < 1:
         raise ValueError('workers and context_per_slot must be positive')
     root = Path(root)
@@ -209,7 +209,9 @@ def nanbeige_spec(root: Path, *, port: int = 8080, workers: int = 1, context_per
         '--alias', model_alias, '--host', '127.0.0.1', '--port', str(port),
         '-ngl', '99', '-c', str(total_context), '-np', str(workers), '-no-kvu', '-fa', 'on',
         *(['-ctk', kv, '-ctv', kv] if kv else []),
-        *(['--reasoning-budget', str(reasoning_budget)] if reasoning_budget >= 0 else []),
+        *(['--reasoning-budget', str(reasoning_budget)] if reasoning_budget >= 0 and not disable_thinking else []),
+        *(['--jinja', '--chat-template-kwargs', '{"enable_thinking":false}',
+           '--no-reasoning-preserve'] if disable_thinking else []),
         '--fit', 'off',
     ]
     return ServerSpec(

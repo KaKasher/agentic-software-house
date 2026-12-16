@@ -4,7 +4,7 @@ from threading import Barrier
 import unittest
 
 from house.demo import BRIEF, EXAMPLE, CheckoutDemo
-from house.orchestrator import Finding, Task, run_project
+from house.orchestrator import Finding, Task, WorkerFailure, run_project
 from house.workspace import GitConflict, Workspace
 
 
@@ -25,6 +25,28 @@ class ParallelCheckout(CheckoutDemo):
 
 
 class HouseTests(unittest.TestCase):
+    def test_worker_failure_preserves_completed_sibling_commit(self):
+        class Backend:
+            def plan(self, brief):
+                return [Task('blocked', 'Unavailable'), Task('finished', 'Independent result')]
+
+            def work(self, task, path, feedback):
+                if task.id == 'blocked':
+                    raise WorkerFailure('Cannot finish this task')
+                (path / 'finished.txt').write_text('verified', encoding='utf-8')
+
+            def on_task_committed(self, task_id, commit):
+                committed[task_id] = commit
+
+        committed = {}
+        with TemporaryDirectory() as root:
+            workspace = Workspace(EXAMPLE / 'seed', Path(root) / 'run')
+            result = run_project(BRIEF, Backend(), workspace, max_workers=2, emit=lambda _: None)
+            self.assertEqual(result.status, 'worker_failed')
+            self.assertEqual(list(committed), ['finished'])
+            self.assertEqual(workspace._git(workspace.repo, 'show', committed['finished'] + ':finished.txt').stdout,
+                             'verified')
+
     def test_parallel_workers_and_targeted_rework(self):
         with TemporaryDirectory() as root:
             workspace = Workspace(EXAMPLE / 'seed', Path(root) / 'run')

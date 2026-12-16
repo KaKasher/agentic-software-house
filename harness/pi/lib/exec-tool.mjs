@@ -4,27 +4,55 @@ import { join } from 'node:path';
 
 export const EXEC_STREAM_MAX_BYTES = 16 * 1024;
 export const EXEC_OUTPUT_MAX_CHARS = 8_000;
+export const SANDBOX_UNAVAILABLE_PREFIX = 'Worker environment cannot start:';
+
+function sandboxUnavailableError(reason) {
+  return new Error(
+    `${SANDBOX_UNAVAILABLE_PREFIX} Bubblewrap (bwrap) sandbox is unavailable (${reason}). `
+    + 'Install bubblewrap with user namespaces enabled, pass --no-worker-exec, or set '
+    + 'HOUSE_ALLOW_UNSANDBOXED_EXEC=1 to explicitly allow unsandboxed execution.',
+  );
+}
+
+const OMITTED = '\n...[middle omitted]...\n';
+const TRUNCATED = '\n...[truncated]';
+
+export function boundCommandOutput(text, limit, incomplete = false) {
+  const marker = incomplete ? TRUNCATED : '';
+  if (text.length + marker.length <= limit) return text + marker;
+  const prefix = Math.floor(limit / 4);
+  const suffixLength = limit - prefix - OMITTED.length - TRUNCATED.length;
+  return text.slice(0, prefix) + OMITTED + text.slice(-suffixLength) + TRUNCATED;
+}
 
 export function captureStream(stream, maxBytes) {
-  const chunks = [];
-  let bytes = 0;
-  let truncated = false;
+  const headLimit = Math.floor(maxBytes / 2);
+  const tailLimit = maxBytes - headLimit;
+  const head = [];
+  let headBytes = 0;
+  let tail = Buffer.alloc(0);
+  let totalBytes = 0;
   stream.on('data', (chunk) => {
-    if (bytes >= maxBytes) {
-      truncated = true;
-      return;
+    totalBytes += chunk.length;
+    const needed = Math.min(headLimit - headBytes, chunk.length);
+    if (needed > 0) {
+      head.push(chunk.subarray(0, needed));
+      headBytes += needed;
     }
-    const remaining = maxBytes - bytes;
-    if (chunk.length > remaining) {
-      chunks.push(chunk.subarray(0, remaining));
-      bytes = maxBytes;
-      truncated = true;
-    } else {
-      chunks.push(chunk);
-      bytes += chunk.length;
+    const remainder = chunk.subarray(needed);
+    if (remainder.length >= tailLimit) {
+      tail = Buffer.from(remainder.subarray(-tailLimit));
+    } else if (remainder.length > 0) {
+      tail = Buffer.concat([tail.subarray(Math.max(0, tail.length + remainder.length - tailLimit)), remainder]);
     }
   });
-  return () => ({ text: Buffer.concat(chunks).toString('utf8'), truncated });
+  return () => {
+    const truncated = totalBytes > maxBytes;
+    return {
+      text: Buffer.concat([...head, ...(truncated ? [Buffer.from(OMITTED)] : []), tail]).toString('utf8'),
+      truncated,
+    };
+  };
 }
 
 export function killProcessGroup(child, isWin) {
@@ -43,24 +71,16 @@ export function formatExecOutput(header, out, err) {
   const stderr = err.text.trimEnd();
   if (stdout) sections.push(stderr ? `stdout:\n${stdout}` : stdout);
   if (stderr) sections.push(`stderr:\n${stderr}`);
-  const text = sections.join('\n');
-  const marker = '\n...[truncated]';
-  const limit = EXEC_OUTPUT_MAX_CHARS - marker.length;
-  if (text.length > EXEC_OUTPUT_MAX_CHARS) {
-    return text.slice(0, limit) + marker;
-  }
-  if (out.truncated || err.truncated) {
-    return (text.length > limit ? text.slice(0, limit) : text) + marker;
-  }
-  return text;
+  return boundCommandOutput(sections.join('\n'), EXEC_OUTPUT_MAX_CHARS, out.truncated || err.truncated);
 }
 
-export function bwrapArgsFor(cwd, execDir, emptyGit, command) {
+export function bwrapArgsFor(cwd, execDir, emptyGit, command, packages) {
   const args = ['--die-with-parent', '--unshare-net'];
   for (const dir of ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc']) {
     if (existsSync(dir)) args.push('--ro-bind', dir, dir);
   }
   args.push('--proc', '/proc', '--dev', '/dev', '--bind', execDir, '/tmp', '--bind', cwd, cwd);
+  if (packages) args.push('--ro-bind', packages, packages);
   const gitPath = join(cwd, '.git');
   try {
     const st = lstatSync(gitPath);
@@ -73,7 +93,12 @@ export function bwrapArgsFor(cwd, execDir, emptyGit, command) {
   return args;
 }
 
-function buildExecEnv(useBwrap, execDir) {
+function buildExecEnv(useBwrap, cwd, execDir, packages) {
+  const separator = process.platform === 'win32' ? ';' : ':';
+  const pythonPath = [join(cwd, 'src'), packages].filter(Boolean).join(separator);
+  const projectEnv = packages ? {
+    PATH: [join(packages, 'bin'), process.env.PATH || '/usr/local/bin:/usr/bin:/bin'].join(separator),
+  } : {};
   if (useBwrap) {
     return {
       PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
@@ -84,6 +109,8 @@ function buildExecEnv(useBwrap, execDir) {
       TMP: '/tmp',
       PYTHONDONTWRITEBYTECODE: '1',
       PYTHONNOUSERSITE: '1',
+      PYTHONPATH: pythonPath,
+      ...projectEnv,
     };
   }
   return {
@@ -93,26 +120,40 @@ function buildExecEnv(useBwrap, execDir) {
     TMPDIR: execDir,
     TEMP: execDir,
     TMP: execDir,
+    PYTHONPATH: [pythonPath, process.env.PYTHONPATH].filter(Boolean).join(separator),
+    ...projectEnv,
   };
 }
 
-export function execTool(cwd, execDir, timeoutMs, emptyGit) {
+export function execTool(cwd, execDir, timeoutMs, emptyGit, packages) {
   const isWin = process.platform === 'win32';
   const shell = isWin ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
+  const bwrapBin = process.env.HOUSE_BWRAP_BIN || 'bwrap';
+  const allowUnsandboxed = process.env.HOUSE_ALLOW_UNSANDBOXED_EXEC === '1';
   let cachedUseBwrap;
   let cachedEnv;
 
   function resolveSandbox() {
     if (cachedUseBwrap !== undefined) return { useBwrap: cachedUseBwrap, env: cachedEnv };
     if (isWin) {
+      if (!allowUnsandboxed) throw sandboxUnavailableError('not supported on Windows');
       cachedUseBwrap = false;
+      process.stderr.write('[pi-worker] HOUSE_ALLOW_UNSANDBOXED_EXEC=1 set; running run_command without sandbox\n');
     } else {
-      cachedUseBwrap = spawnSync('bwrap', bwrapArgsFor(cwd, execDir, emptyGit, 'true'), { stdio: 'ignore' }).status === 0;
+      const probe = spawnSync(bwrapBin, bwrapArgsFor(cwd, execDir, emptyGit, 'true', packages), {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        encoding: 'utf8',
+      });
+      cachedUseBwrap = probe.status === 0;
       if (!cachedUseBwrap) {
-        process.stderr.write('[pi-worker] bwrap unavailable; running run_command without bubblewrap isolation\n');
+        const detail = probe.error?.message || (probe.stderr || '').trim().split('\n')[0] || `exit ${probe.status}`;
+        if (!allowUnsandboxed) throw sandboxUnavailableError(detail);
+        process.stderr.write(
+          `[pi-worker] bwrap unavailable (${detail}); HOUSE_ALLOW_UNSANDBOXED_EXEC=1 set, running run_command without sandbox\n`,
+        );
       }
     }
-    cachedEnv = buildExecEnv(cachedUseBwrap, execDir);
+    cachedEnv = buildExecEnv(cachedUseBwrap, cwd, execDir, packages);
     return { useBwrap: cachedUseBwrap, env: cachedEnv };
   }
 
@@ -136,9 +177,9 @@ export function execTool(cwd, execDir, timeoutMs, emptyGit) {
       if (!command.trim()) throw new Error('command must be a nonempty string');
       if (signal?.aborted) throw new Error('Command aborted');
       const { useBwrap, env } = resolveSandbox();
-      const bin = useBwrap ? 'bwrap' : shell;
+      const bin = useBwrap ? bwrapBin : shell;
       const binArgs = useBwrap
-        ? bwrapArgsFor(cwd, execDir, emptyGit, command)
+        ? bwrapArgsFor(cwd, execDir, emptyGit, command, packages)
         : (isWin ? ['/d', '/s', '/c', command] : ['-c', command]);
 
       return new Promise((resolvePromise, rejectPromise) => {
@@ -185,10 +226,16 @@ export function execTool(cwd, execDir, timeoutMs, emptyGit) {
             : code != null
               ? `Exit code: ${code}`
               : `Exit code: null (signal: ${exitSignal ?? 'unknown'})`;
-          const text = formatExecOutput(header, readStdout(), readStderr());
+          let text = formatExecOutput(header, readStdout(), readStderr());
+          const noTests = /(?:^|\s)-m\s+unittest\b/.test(command) && /^Ran 0 tests? in /m.test(text);
+          if (noTests) {
+            text += '\nNo tests discovered. Inspect the test file now. Use import unittest and '
+              + 'class TestExample(unittest.TestCase): with def test_example(self): methods. '
+              + 'Check the filename against the discovery pattern. Fix the tests before rerunning.';
+          }
           resolvePromise({
             content: [{ type: 'text', text }],
-            details: { exit_code: timedOut ? null : code, timed_out: timedOut },
+            details: { exit_code: timedOut ? null : code, timed_out: timedOut, ...(noTests && { no_tests: true }) },
           });
         });
       });

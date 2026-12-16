@@ -1,10 +1,15 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterable, Protocol, runtime_checkable
 
+from .environment import EnvironmentSetupError
 from .runtime import is_strict_int
 from .workspace import GitConflict, Workspace
+
+
+class ReviewFailure(Exception):
+    """The reviewer could not return a verdict for an integrated candidate."""
 
 
 class WorkerFailure(Exception):
@@ -20,6 +25,8 @@ class Task:
     depends_on: tuple[str, ...] = ()
     context_k: int = 64
     owner: str | None = None
+    check_command: str | None = None
+    owned_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,21 +113,35 @@ def _select_batch(
         task_id for task_id in order
         if task_id in pending and all(dep in done for dep in by_id[task_id].depends_on)
     ]
-    if live_context is None:
-        batch: list[str] = []
-        largest = 0
-        for task_id in ready:
-            size = max(largest, by_id[task_id].context_k)
-            if len(batch) < workers and (len(batch) + 1) * size <= 256:
-                batch.append(task_id)
-                largest = size
-        if batch:
-            emit(f'Worker layout: {len(batch)} x {256 // len(batch)}K')
-    else:
-        batch = ready[:workers]
-        emit(f'Pi worker batch: {len(batch)} x {live_context} tokens')
+    batch: list[str] = []
+    busy_owners: set[str] = set()
+    waiting_for_owner: list[str] = []
+    largest = 0
+    for task_id in ready:
+        if len(batch) == workers:
+            break
+        task = by_id[task_id]
+        if task.owner and task.owner in busy_owners:
+            waiting_for_owner.append(task_id)
+            continue
+        size = max(largest, task.context_k)
+        if live_context is None and (len(batch) + 1) * size > 256:
+            continue
+        batch.append(task_id)
+        largest = size
+        if task.owner:
+            busy_owners.add(task.owner)
     if not batch:
         raise RuntimeError('no runnable tasks')
+    if live_context is None:
+        emit(f'Worker layout: {len(batch)} x {256 // len(batch)}K')
+    else:
+        emit(f'Pi worker batch: {len(batch)} x {live_context} tokens')
+        if len(batch) < workers and pending - set(batch):
+            if waiting_for_owner:
+                emit('Ready tasks waiting for their assigned colleagues: ' + ', '.join(waiting_for_owner))
+            else:
+                emit('Remaining tasks are waiting for dependencies')
     return batch
 
 
@@ -131,20 +152,28 @@ def _execute_batch(
     paths: dict[str, Path],
     feedback: dict[str, list[str]],
     emit,
+    exhausted: set[str],
 ) -> list[Finding]:
     failures: list[Finding] = []
     pool = ThreadPoolExecutor(max_workers=len(batch))
     try:
         futures = {
-            task_id: pool.submit(backend.work, by_id[task_id], paths[task_id], feedback[task_id])
+            pool.submit(backend.work, by_id[task_id], paths[task_id], feedback[task_id]): task_id
             for task_id in batch
         }
-        for task_id in batch:
+        abort_remaining = getattr(backend, 'abort', None)
+        for future in as_completed(futures):
+            task_id = futures[future]
             try:
-                futures[task_id].result()
+                future.result()
             except WorkerFailure as error:
                 failures.append(Finding(task_id, str(error)))
                 emit(f'Worker failed for {task_id}: {error}')
+                if (task_id in exhausted and abort_remaining is not None
+                        and any(not item.done() for item in futures)):
+                    emit(f'No recovery left for {task_id}. Stopping remaining workers.')
+                    abort_remaining()
+                    abort_remaining = None
     except BaseException:
         abort = getattr(backend, 'abort', None)
         if abort is not None:
@@ -191,16 +220,10 @@ def _handle_batch_failures(
     brief: str,
     round_number: int,
     max_rounds: int,
-    batch: list[str],
     failures: list[Finding],
     escalate,
     escalated: set[str],
     by_id: dict[str, Task],
-    workspace: Workspace,
-    commits: dict[str, str],
-    pending: set[str],
-    done: set[str],
-    on_task_committed,
     emit,
 ) -> list[Finding] | None:
     decisions: list[tuple[Finding, EscalationDecision]] = []
@@ -214,11 +237,6 @@ def _handle_batch_failures(
             decisions = [(f, d) for f, d in raw_decisions if d is not None]
     if not decisions:
         return None
-    failed_ids = {f.task_id for f in failures}
-    _commit_tasks(
-        (tid for tid in batch if tid not in failed_ids),
-        workspace, commits, pending, done, on_task_committed, emit,
-    )
     escalation_findings: list[Finding] = []
     for failure, decision in decisions:
         new_owner = decision.new_owner
@@ -238,17 +256,23 @@ def run_project(brief: str, backend, workspace: Workspace, max_rounds: int = 3,
         raise ValueError('max_rounds and max_workers must be positive')
     if not brief.strip():
         raise ValueError('project description must not be empty')
+    workers = min(max_workers, 4)
     before_phase = getattr(backend, 'before_phase', None)
     if before_phase is not None:
         before_phase('plan')
-    by_id, order, ancestors = validate_and_order_tasks(backend.plan(brief))
+    plan_for_workers = getattr(backend, 'plan_for_workers', None)
+    try:
+        tasks = plan_for_workers(brief, workers) if plan_for_workers is not None else backend.plan(brief)
+    except EnvironmentSetupError as error:
+        return Result(False, 'environment_blocked', 0, workspace.candidate,
+                      findings=[Finding('environment', str(error))])
+    by_id, order, ancestors = validate_and_order_tasks(tasks)
 
     commits: dict[str, str] = {}
     pending = set(order)
     feedback: dict[str, list[str]] = {task_id: [] for task_id in order}
     findings: list[Finding] = []
     candidate_commit: str | None = None
-    workers = min(max_workers, 4)
     live_context = getattr(backend, 'context_window', None)
     if live_context is not None:
         emit(f'Pi configuration: up to {workers} worker(s), {live_context} tokens per worker')
@@ -287,20 +311,23 @@ def run_project(brief: str, backend, workspace: Workspace, max_rounds: int = 3,
             if on_batch is not None:
                 on_batch(list(batch), [tid for tid in order if tid in pending and tid not in batch])
 
-            failures = _execute_batch(backend, batch, by_id, paths, feedback, emit)
+            exhausted = escalated if escalate is not None and round_number < max_rounds else set(batch)
+            failures = _execute_batch(backend, batch, by_id, paths, feedback, emit, exhausted)
+            failed_ids = {failure.task_id for failure in failures}
+            _commit_tasks(
+                (task_id for task_id in batch if task_id not in failed_ids),
+                workspace, commits, pending, done, on_task_committed, emit,
+            )
             if failures:
                 escalation_findings = _handle_batch_failures(
                     brief=brief, round_number=round_number, max_rounds=max_rounds,
-                    batch=batch, failures=failures, escalate=escalate, escalated=escalated,
-                    by_id=by_id, workspace=workspace, commits=commits, pending=pending,
-                    done=done, on_task_committed=on_task_committed, emit=emit,
+                    failures=failures, escalate=escalate, escalated=escalated,
+                    by_id=by_id, emit=emit,
                 ) or []
                 if escalation_findings:
                     break
                 return Result(False, 'worker_failed', round_number, workspace.candidate,
                               candidate_commit, failures)
-
-            _commit_tasks(batch, workspace, commits, pending, done, on_task_committed, emit)
 
         if escalation_findings:
             findings = escalation_findings
@@ -328,13 +355,18 @@ def run_project(brief: str, backend, workspace: Workspace, max_rounds: int = 3,
                     findings = [Finding(conflict.task_id, str(conflict) + '\n' + conflict.diff)]
                     emit(f'Integration conflict in {conflict.task_id}')
                 else:
-                    emit('Running acceptance tests')
-                    findings = list(backend.check(workspace.candidate))
-                    if not findings:
-                        emit('Tests passed; reviewing candidate')
-                        if before_phase is not None:
-                            before_phase('review')
-                        findings = list(backend.review(brief, workspace.candidate))
+                    try:
+                        emit('Running acceptance tests')
+                        findings = list(backend.check(workspace.candidate))
+                        if not findings:
+                            emit('Tests passed; reviewing candidate')
+                            if before_phase is not None:
+                                before_phase('review')
+                            findings = list(backend.review(brief, workspace.candidate))
+                    except ReviewFailure as error:
+                        emit(f'Final review failed: {error}')
+                        return Result(False, 'review_failed', round_number, workspace.candidate,
+                                      candidate_commit, [Finding('review', str(error))])
                     if not findings:
                         emit('Project approved')
                         return Result(True, 'accepted', round_number, workspace.candidate,

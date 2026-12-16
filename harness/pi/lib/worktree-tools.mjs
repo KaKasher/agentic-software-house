@@ -2,7 +2,7 @@ import { constants, createReadStream } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-export function worktreeTools(cwd, { createEditTool, createLsTool, createReadTool, createWriteTool }) {
+export function worktreeTools(cwd, { createEditTool, createLsTool, createReadTool, createWriteTool }, readPageLines, ownedFiles = []) {
   // Check path components individually. A missing suffix is valid for a new file,
   // while an existing symlink (including a dangling one) must never be followed.
   async function inspectPath(path) {
@@ -29,9 +29,10 @@ export function worktreeTools(cwd, { createEditTool, createLsTool, createReadToo
     return { absolute, stats };
   }
 
-  function scope(tool, { defaultPath, requireExistingFile = true } = {}) {
+  function scope(tool, { defaultPath, defaultLimit, requireExistingFile = true } = {}) {
     return {
       ...tool,
+      ...(defaultLimit ? { description: `${tool.description} By default, read at most ${defaultLimit} lines per call.` } : {}),
       async execute(id, args, ...rest) {
         const path = args?.path ?? defaultPath;
         if (typeof path !== 'string' || !path || path.includes('\0')) {
@@ -41,7 +42,9 @@ export function worktreeTools(cwd, { createEditTool, createLsTool, createReadToo
         if (requireExistingFile && !stats?.isFile()) {
           throw new Error(`File not found in the worktree: ${path}`);
         }
-        return tool.execute(id, { ...args, path: absolute }, ...rest);
+        const scopedArgs = { ...args, path: absolute };
+        if (defaultLimit && scopedArgs.limit == null) scopedArgs.limit = defaultLimit;
+        return tool.execute(id, scopedArgs, ...rest);
       },
     };
   }
@@ -61,7 +64,11 @@ export function worktreeTools(cwd, { createEditTool, createLsTool, createReadToo
 
   async function writeText(path, content) {
     const flag = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW;
-    await writeFile(await checkedPath(path), content, { flag });
+    const absolute = await checkedPath(path);
+    if (ownedFiles.length && !ownedFiles.includes(relative(cwd, absolute))) {
+      throw new Error(`Outside your assignment. Only edit ${ownedFiles.join(', ')}.`);
+    }
+    await writeFile(absolute, content, { flag });
   }
 
   return [
@@ -94,7 +101,7 @@ export function worktreeTools(cwd, { createEditTool, createLsTool, createReadToo
           },
         },
       }),
-      { requireExistingFile: true },
+      { defaultLimit: readPageLines },
     ),
     scope(
       createEditTool(cwd, { operations: { ...readOperations, writeFile: writeText } }),

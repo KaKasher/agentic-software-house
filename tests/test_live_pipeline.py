@@ -248,10 +248,14 @@ FAKE_NODE_ESCALATE = dedent('''\
 
     req = json.load(sys.stdin)
     cwd = Path.cwd()
+    length_failure_enabled = os.environ.get('LIVE_TEST_LENGTH_FAILURE') == '1'
     log_path = os.environ.get('LIVE_TEST_WORKER_LOG')
     if log_path:
         with Path(log_path).open('a', encoding='utf-8') as log:
-            log.write(json.dumps({**req, '_cwd': str(cwd), '_had_debris': (cwd / 'debris.tmp').exists()}) + '\\n')
+            log.write(json.dumps({
+                **req, '_cwd': str(cwd), '_had_debris': (cwd / 'debris.tmp').exists(),
+                '_had_draft': (cwd / 'flaky.py').exists(),
+            }) + '\\n')
 
     task_id = req['task_id']
     feedback = ' '.join(req.get('feedback') or []).lower()
@@ -264,11 +268,20 @@ FAKE_NODE_ESCALATE = dedent('''\
         (cwd / 'flaky.py').write_text('VAL = 7\\n', encoding='utf-8')
         ok, err = True, None
     else:
-        (cwd / 'debris.tmp').write_text('partial\\n', encoding='utf-8')
+        if length_failure_enabled:
+            (cwd / 'flaky.py').write_text('VAL = 0\\n', encoding='utf-8')
+        else:
+            (cwd / 'debris.tmp').write_text('partial\\n', encoding='utf-8')
         ok, err = False, 'Worker stalled on flaky edge case'
 
+    length_failure = not ok and length_failure_enabled
     print(json.dumps({
         'type': 'result', 'success': ok, 'error': err, 'turns': 1,
+        'stop_reason': 'length' if length_failure else None,
+        'last_failed_command': {
+            'command': 'python3 -m unittest test_flaky',
+            'output': 'AssertionError: expected 7',
+        } if length_failure else None,
         'session_file': None, 'loop_redirects': 0, 'handoff': None,
         'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15},
     }), flush=True)
@@ -276,6 +289,50 @@ FAKE_NODE_ESCALATE = dedent('''\
 
 
 class LivePipelineTests(unittest.TestCase):
+    def test_planner_receives_selected_slots_and_batches_use_distinct_colleagues(self):
+        tasks = [
+            {'id': task_id, 'description': f'Write {task_id}.py', 'owner': owner,
+             'depends_on': [], 'context_k': 8}
+            for task_id, owner in (
+                ('first', 'jan-pieprzyca'),
+                ('also_jan', 'jan-pieprzyca'),
+                ('second', 'michal-taczka'),
+                ('third', 'zaneta-zaba'),
+            )
+        ]
+        first_batch = {'first', 'second', 'third'}
+        ready = threading.Barrier(len(first_batch))
+        finished: set[str] = set()
+        lock = threading.Lock()
+
+        def fake_run(task, path, feedback, **kwargs):
+            if task.id in first_batch:
+                ready.wait(timeout=5)
+            else:
+                with lock:
+                    self.assertEqual(finished, first_batch)
+            (path / f'{task.id}.py').write_text('OK = True\n', encoding='utf-8')
+            with lock:
+                finished.add(task.id)
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            seed = root / 'seed'
+            seed.mkdir()
+            workspace = Workspace(seed, root / 'run')
+            endpoint = Endpoint('http://127.0.0.1:8080', 'mock')
+            backend = LiveBackend(
+                LiveConfig(planner=endpoint, worker=endpoint, peer_review=False, office_chat=False),
+                workspace, emit=lambda _: None,
+            )
+            with patch('house.live.planner.chat_json', return_value={'tasks': tasks}) as plan, \
+                    patch.object(backend.runner, 'run', side_effect=fake_run), \
+                    patch.object(backend, 'review', return_value=[]):
+                result = run_project('Build four files', backend, workspace, max_workers=3, emit=lambda _: None)
+            self.assertTrue(result.success)
+            self.assertEqual(finished, first_batch | {'also_jan'})
+            self.assertIn('Maximum concurrent coding tasks: 3', plan.call_args.args[1][-1]['content'])
+
     def test_e2e_cli_greenfield_retry_peer_review_and_final_review(self):
         plan_calls = []
         review_calls = []
@@ -1106,7 +1163,10 @@ class LivePipelineTests(unittest.TestCase):
                 worker=Endpoint(worker_url, 'w', timeout=10.0),
                 check_command=check_cmd, max_workers=2,
             )
-            env1 = {'PATH': str(root) + os.pathsep + os.environ['PATH'], 'LIVE_TEST_WORKER_LOG': str(log1)}
+            env1 = {
+                'PATH': str(root) + os.pathsep + os.environ['PATH'],
+                'LIVE_TEST_WORKER_LOG': str(log1), 'LIVE_TEST_LENGTH_FAILURE': '1',
+            }
             with patch.dict(os.environ, env1), LiveBackend(cfg, ws1, emit=lambda _: None) as b1:
                 res1 = run_project('Build stable and flaky', b1, ws1, max_rounds=3, max_workers=2, emit=lambda _: None)
             self.assertTrue(res1.success)
@@ -1118,12 +1178,18 @@ class LivePipelineTests(unittest.TestCase):
             flaky_calls = [c for c in calls1 if c['task_id'] == 'flaky']
             self.assertEqual([c['agent_id'] for c in flaky_calls], ['michal-taczka', 'zaneta-zaba'])
             self.assertEqual(flaky_calls[0]['_cwd'], flaky_calls[1]['_cwd'])
-            self.assertFalse(flaky_calls[1]['_had_debris'])
+            self.assertTrue(flaky_calls[1]['_had_draft'])
+            self.assertIn('AssertionError: expected 7', '\n'.join(flaky_calls[1]['feedback']))
             self.assertTrue(any(
                 m.kind == 'handoff' and m.author == 'ewa-borsuk' and m.to == 'zaneta-zaba'
                 for m in b1.office_messages
             ))
             events1 = [json.loads(line) for line in (ws1.output / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+            failure = next(e for e in events1 if e['type'] == 'task_failed')
+            checkpoint = failure['data']['checkpoint']
+            self.assertEqual(ws1._git(ws1.repo, 'show', f'{checkpoint}:flaky.py').stdout, 'VAL = 0\n')
+            self.assertEqual((res1.candidate / 'flaky.py').read_text(encoding='utf-8'), 'VAL = 7\n')
+            self.assertEqual(failure['data']['stop_reason'], 'length')
             self.assertTrue(any(e['type'] == 'task_escalated' and e['data']['action'] == 'reassign' for e in events1))
             esc_seq = next(e['seq'] for e in events1 if e['type'] == 'task_escalated')
             plan_seq = next(e['seq'] for e in events1 if e['type'] == 'plan_created')
@@ -1149,6 +1215,7 @@ class LivePipelineTests(unittest.TestCase):
             self.assertEqual(res2.rounds, 2)
             flaky2 = [json.loads(line) for line in log2.read_text(encoding='utf-8').splitlines() if '"flaky"' in line]
             self.assertEqual([c['agent_id'] for c in flaky2], ['michal-taczka', 'michal-taczka'])
+            self.assertFalse(flaky2[1]['_had_debris'])
 
             # 3. Max-1 escalation cap: second failure on already-escalated task aborts with worker_failed
             ws3 = Workspace(seed, root / 'run-cap')

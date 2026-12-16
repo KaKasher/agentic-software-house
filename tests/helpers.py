@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import shutil
 import socket
 import sys
 import threading
@@ -17,7 +18,14 @@ def free_port() -> int:
 
 def write_fake_node(directory: Path, body: str) -> Path:
     node = directory / 'node'
-    node.write_text(f'#!{sys.executable}\n{body}', encoding='utf-8')
+    real_node = shutil.which('node')
+    probe_passthrough = (
+        'import os as _probe_os, sys as _probe_sys\n'
+        'if len(_probe_sys.argv) > 1 and _probe_sys.argv[1].endswith("/probe-environment.mjs"):\n'
+        f'    _probe_os.execv({real_node!r}, [{real_node!r}, *_probe_sys.argv[1:]])\n'
+        if real_node else ''
+    )
+    node.write_text(f'#!{sys.executable}\n{probe_passthrough}{body}', encoding='utf-8')
     node.chmod(0o755)
     return node
 

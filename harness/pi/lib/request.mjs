@@ -11,6 +11,7 @@ export const SYSTEM_PROMPT = [
   'You are a coding agent completing a task in your isolated Git worktree (the current directory).',
   'Use ls to check existing files; if the directory is empty, this is a greenfield project — create new files directly here with write.',
   'Use read to inspect files, edit or write to implement changes (use write if edit fails on ambiguous matches), and verify with read.',
+  'Make small, focused edits and verify each part before expanding the change.',
   'Hand the task back to the orchestrator by replying with a brief plain-text summary.',
 ].join(' ');
 
@@ -19,6 +20,7 @@ export const SYSTEM_PROMPT_WITH_EXEC = [
   'Use ls to check existing files; if the directory is empty, this is a greenfield project — create new files directly here with write.',
   'Use read to inspect files, edit or write to implement changes (use write if edit fails on ambiguous matches),',
   'and verify with read or run_command (use python3 and stdlib unittest if pytest is unavailable).',
+  'Make small, focused edits and run the task verification before handing it back.',
   'Hand the task back to the orchestrator by replying with a brief plain-text summary.',
 ].join(' ');
 
@@ -46,6 +48,12 @@ export function toolResultText(result) {
       .join('\n');
   }
   return canonicalJson(result);
+}
+
+export function toolFailed(event) {
+  return event.isError || (
+    event.toolName === 'run_command' && event.result?.details?.exit_code !== 0
+  );
 }
 
 export function formatAction(name, canonicalArgs) {
@@ -89,6 +97,19 @@ export function buildPrompt(request, resumed) {
   if (request.office_url && request.agent_id) {
     const team = request.teammates.length ? ` (${request.teammates.join(', ')})` : '';
     prompt += `\n\nYou are ${request.agent_id}. Coordinate with teammates${team} using send_message and read_messages when needed.`;
+  }
+  if (request.owned_files?.length) {
+    prompt += `\n\nOnly create or modify these files: ${request.owned_files.join(', ')}. `
+      + (request.reviewer_tests
+        ? 'The reviewer handles verification. Do not create tests, verification scripts or sample inputs. '
+          + 'After implementing the assigned files, hand off immediately with a short summary.'
+        : 'Other tasks own the remaining deliverables. Stop after your focused checks pass.');
+  }
+  if (request.allow_exec && request.check_command) {
+    if (/(?:^|\s)-m\s+unittest\b/.test(request.check_command)) {
+      prompt += '\n\nUse unittest.TestCase subclasses with test_ methods. Plain classes and free functions are not collected by unittest.';
+    }
+    prompt += `\n\nBefore handoff, your work must pass this task check from the worktree root:\n${request.check_command}`;
   }
   return prompt;
 }
@@ -141,10 +162,14 @@ export async function readRequest() {
       throw new Error(`${field} must be a nonempty string`);
     }
   }
-  for (const field of ['session_dir', 'session_file', 'system_prompt', 'agent_id', 'office_url', 'brief']) {
+  for (const field of ['session_dir', 'session_file', 'system_prompt', 'agent_id', 'office_url', 'brief', 'check_command', 'python_packages']) {
     if (request[field] != null && (typeof request[field] !== 'string' || !request[field].trim())) {
       throw new Error(`${field} must be a nonempty string`);
     }
+  }
+  if (request.owned_files != null && (!Array.isArray(request.owned_files)
+      || request.owned_files.some(name => typeof name !== 'string' || !name.trim()))) {
+    throw new Error('owned_files must be an array of nonempty paths');
   }
   if (!Array.isArray(request.feedback) || request.feedback.some((item) => typeof item !== 'string')) {
     throw new Error('feedback must be an array of strings');
@@ -167,6 +192,9 @@ export async function readRequest() {
     throw new Error('allow_exec must be a boolean');
   }
 
+  if (request.reviewer_tests && (request.allow_exec !== false || request.check_command || !request.owned_files?.length)) {
+    throw new Error('Reviewer testing requires assigned files, no shell and no task check');
+  }
   const parsedInts = {};
   for (const [field, fallback] of POSITIVE_INT_DEFAULTS) {
     const value = request[field] ?? fallback;
@@ -191,6 +219,8 @@ export async function readRequest() {
     agent_id: request.agent_id?.trim() ?? null,
     office_url: request.office_url != null ? normalizeOfficeUrl(request.office_url) : null,
     brief: request.brief?.trim() ?? null,
+    owned_files: request.owned_files ?? [],
+    check_command: request.check_command?.trim() ?? null,
     teammates: request.teammates ? request.teammates.map((item) => item.trim()) : [],
     allow_exec: request.allow_exec ?? true,
     ...parsedInts,

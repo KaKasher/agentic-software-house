@@ -35,6 +35,13 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, help='New directory for the run and its worktrees')
     parser.add_argument('--workers', type=int, choices=range(1, 5),
                         help='Worker limit (default: 4 scripted, 1 Pi/live)')
+    parser.add_argument('--reviewer-tests', action='store_true',
+                        help='Live Python projects: reviewer owns tests, workers only edit assigned source files')
+    parser.add_argument('--reviewer-suite', type=Path,
+                        help='Use a fixed Python unittest module instead of generating reviewer tests')
+    parser.add_argument('--plan-file', type=Path, help='Replay a trusted project plan JSON in live mode')
+    parser.add_argument('--server-slots', type=int, choices=range(1, 5),
+                        help='Reserve this many managed live worker slots (default: --workers)')
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--rework', action='store_true',
                         help='Start the scripted backend with a pricing bug to exercise rework')
@@ -49,6 +56,14 @@ def main(argv=None):
     add_live_args(parser)
     args = parser.parse_args(argv)
 
+    if args.reviewer_suite is not None:
+        args.reviewer_tests = True
+        if not args.reviewer_suite.is_file():
+            parser.error('--reviewer-suite requires an existing test module')
+    if args.reviewer_tests:
+        if args.backend != 'live' or not args.brief or args.check is not None:
+            parser.error('--reviewer-tests requires --backend live and --brief, without --check')
+        args.no_worker_exec = True
     if args.rounds < 1:
         parser.error('--rounds must be positive')
     if args.pi_max_turns is not None and args.pi_max_turns < 1:
@@ -57,6 +72,8 @@ def main(argv=None):
         parser.error('--rework is only available with the scripted backend')
     if args.no_worker_exec and args.backend == 'scripted':
         parser.error('--no-worker-exec is only available with the pi or live backend')
+    if (args.pi_kv_cache or args.pi_no_thinking) and (args.backend != 'live' or not args.manage_servers):
+        parser.error('--pi-kv-cache and --pi-no-thinking require --backend live --manage-servers')
     if args.backend != 'live':
         for flag, active in (('--brief', args.brief is not None), ('--seed', args.seed is not None),
                              ('--check', args.check is not None), ('--manage-servers', args.manage_servers),
@@ -89,6 +106,10 @@ def main(argv=None):
         parser.error('--brief must not be empty')
 
     workers = args.workers or (4 if args.backend == 'scripted' else 1)
+    if args.plan_file and args.backend != 'live':
+        parser.error('--plan-file requires live mode')
+    if args.server_slots and (args.backend != 'live' or not args.manage_servers or args.server_slots < workers):
+        parser.error('--server-slots requires managed live servers and at least --workers slots')
     prefix = 'live' if args.backend == 'live' and args.brief else 'checkout'
     output = args.out or Path('runs') / f'{prefix}-{uuid4().hex[:8]}'
     started = perf_counter()
@@ -128,14 +149,18 @@ def main(argv=None):
 
             if args.manage_servers:
                 servers, worker_ep, planner_ep = start_managed_servers(
-                    stack, worker_ep, planner_ep, workers,
+                    stack, worker_ep, planner_ep, args.server_slots or workers,
                     dspark=not args.no_dspark, log_dir=workspace.output / 'server-logs', emit=emit,
+                    worker_kv_cache=args.pi_kv_cache, worker_disable_thinking=args.pi_no_thinking,
                 )
 
             memory = MemoryJournal(args.memory) if args.memory is not None else None
             project_name = resolve_project_name(args.project, args.brief, output)
             live_config = LiveConfig(
                 planner=planner_ep, worker=worker_ep, check_command=check_cmd,
+                reviewer_tests=args.reviewer_tests,
+                reviewer_suite=args.reviewer_suite.read_text(encoding='utf-8') if args.reviewer_suite else None,
+                fixed_plan=json.loads(args.plan_file.read_text()) if args.plan_file else None,
                 check_timeout=args.check_timeout, peer_review=not args.no_peer_review,
                 peer_debate=not args.no_peer_debate,
                 resolve_conflicts=not args.no_resolve_conflicts,
