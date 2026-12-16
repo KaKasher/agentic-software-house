@@ -1,0 +1,66 @@
+{
+  "tasks": [
+    {
+      "id": "receipts-module",
+      "description": "Implement receipts.py: expose summarize(rows: list) -> dict. Each row must be a dict with nonempty string sku and integer quantity > 0 (booleans rejected). Return {sku: total_received} summing quantity per sku across rows. Raise ValueError for any malformed record (missing/extra-type fields, empty sku, non-integer or non-positive quantity). Empty rows list returns {}. Import only the standard library.",
+      "depends_on": [],
+      "context_k": 16,
+      "owner": "zaneta-zaba",
+      "owned_files": [
+        "receipts.py"
+      ]
+    },
+    {
+      "id": "shipments-module",
+      "description": "Implement shipments.py: expose summarize(rows: list) -> dict. Each row must be a dict with nonempty string sku, integer ordered > 0 (booleans rejected), integer shipped with 0 <= shipped <= ordered (booleans rejected). Return {sku: {\"shipped\": total_shipped, \"backordered\": total_ordered_minus_shipped}} summing ordered and shipped per sku. Raise ValueError for any malformed record. Empty rows list returns {}. Import only the standard library.",
+      "depends_on": [],
+      "context_k": 16,
+      "owner": "marek-marucha",
+      "owned_files": [
+        "shipments.py"
+      ]
+    },
+    {
+      "id": "damage-module",
+      "description": "Implement damage.py: expose summarize(rows: list) -> dict. Each row must be a dict with nonempty string sku, nonempty string reason (booleans rejected as reason), integer quantity > 0 (booleans rejected). Return {sku: {reason: total_damaged}} summing quantity per (sku, reason). Raise ValueError for any malformed record. Empty rows list returns {}. Import only the standard library.",
+      "depends_on": [],
+      "context_k": 16,
+      "owner": "jan-pieprzyca",
+      "owned_files": [
+        "damage.py"
+      ]
+    },
+    {
+      "id": "counts-module",
+      "description": "Implement counts.py: expose summarize(rows: list) -> dict. Each row must be a dict with nonempty string sku, integer expected >= 0 (booleans rejected), integer counted >= 0 (booleans rejected). Return {sku: total_counted_minus_total_expected} per sku, omitting skus whose net discrepancy is zero. Raise ValueError for any malformed record. Empty rows list returns {}. Import only the standard library.",
+      "depends_on": [],
+      "context_k": 16,
+      "owner": "michal-taczka",
+      "owned_files": [
+        "counts.py"
+      ]
+    },
+    {
+      "id": "cli-wiring",
+      "description": "Implement warehouse_report.py: CLI entry point `python3 warehouse_report.py DAY.json`. Read the UTF-8 JSON document; it must be a dict with four top-level arrays: receipts, shipments, damage, counts. For each section, call the corresponding module's summarize(rows). On any ValueError from a module, print a diagnostic naming the section to stderr, exit status 2, and leave stdout empty. On file-not-found/read errors or JSON parse errors, print a diagnostic to stderr and exit status 2 with stdout empty. On success, print a JSON object with the four report sections (keys receipts, shipments, damage, counts) to stdout and exit 0. Import only the standard library plus the four sibling modules.",
+      "depends_on": [
+        "receipts-module",
+        "shipments-module",
+        "damage-module",
+        "counts-module"
+      ],
+      "context_k": 24,
+      "owner": "michal-taczka",
+      "owned_files": [
+        "warehouse_report.py"
+      ]
+    }
+  ],
+  "acceptance_criteria": [
+    "python3 warehouse_report.py DAY.json exits 0 and prints a JSON object with keys receipts, shipments, damage, counts for valid input",
+    "Empty arrays in any section yield an empty section object for that section",
+    "A malformed record in any section produces a diagnostic naming that section on stderr, exit status 2, and empty stdout",
+    "Missing file or malformed JSON produces a diagnostic on stderr, exit status 2, and empty stdout",
+    "Each module exposes summarize(rows: list) -> dict, imports only the standard library, and raises ValueError for malformed records"
+  ]
+}

@@ -1,0 +1,12 @@
+diff --git a/reconcile.py b/reconcile.py
+--- a/reconcile.py
++++ b/reconcile.py
+@@ -22,7 +22,7 @@ def report_rows(ledger, processor):
+         difference = None
+         if ledger_cents is None:
+             status = "processor_only"
+-        elif processor_cents is None:
++        elif not processor_cents:
+             status = "ledger_only"
+         else:
+             difference = processor_cents - ledger_cents

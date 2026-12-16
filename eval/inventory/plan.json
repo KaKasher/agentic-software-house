@@ -1,0 +1,52 @@
+{
+  "tasks": [
+    {
+      "id": "validation",
+      "description": "Implement validation.py with sku(value), order_id(value), units(value) and items(mapping) returning canonical values or raising ValueError. items must return a merged normalized dict.",
+      "depends_on": [],
+      "owner": "zaneta-zaba",
+      "context_k": 32,
+      "owned_files": [
+        "validation.py"
+      ]
+    },
+    {
+      "id": "storage",
+      "description": "In inventory_store.py add load_state(path) and save_state(path, state) using an object with stock and orders dicts. Each order has status (open, shipped or cancelled) and items. Support legacy loads, atomic writes and failure cleanup. Keep legacy functions usable until integration.",
+      "depends_on": [],
+      "owner": "marek-marucha",
+      "context_k": 32,
+      "owned_files": [
+        "inventory_store.py"
+      ]
+    },
+    {
+      "id": "orders",
+      "description": "Implement orders.py pure functions available(state, sku), reserve(state, order_id, items), ship(state, order_id), cancel(state, order_id). State has stock and orders dicts. Each order has status (open, shipped or cancelled) and items. Mutators return a new state on change or the identical state on no-op, never mutate input. Use validation.py for raw arguments.",
+      "depends_on": [
+        "validation"
+      ],
+      "owner": "jan-pieprzyca",
+      "context_k": 32,
+      "owned_files": [
+        "orders.py"
+      ]
+    },
+    {
+      "id": "integration",
+      "description": "Complete inventory.py with the entire public API and fix legacy behavior. Use validation.sku and validation.units, inventory_store.load_state(path) and save_state(path, state), and orders functions taking state first and raw method arguments. Order mutators return a new state or the identical state on no-op. Persist before publishing.",
+      "depends_on": [
+        "orders",
+        "storage"
+      ],
+      "owner": "michal-taczka",
+      "context_k": 32,
+      "owned_files": [
+        "inventory.py"
+      ]
+    }
+  ],
+  "acceptance_criteria": [
+    "Meet every requirement of the supplied brief and preserve existing behavior covered by regression tests."
+  ]
+}

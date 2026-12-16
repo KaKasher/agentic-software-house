@@ -1,0 +1,51 @@
+{
+  "tasks": [
+    {
+      "id": "ledger",
+      "description": "Implement ledger.py read_ledger(path) returning a dict from (order_id, currency) to integer cents. Handle the ledger CSV and all validation in the brief, raising ValueError or OSError on invalid input.",
+      "depends_on": [],
+      "owner": "zaneta-zaba",
+      "context_k": 32,
+      "owned_files": [
+        "ledger.py"
+      ]
+    },
+    {
+      "id": "processor",
+      "description": "Implement processor.py read_processor(path) returning a dict from (order_id, currency) to net integer cents. Handle processor CSV validation, duplicates and pending events as specified. Raise ValueError or OSError on invalid input.",
+      "depends_on": [],
+      "owner": "marek-marucha",
+      "context_k": 32,
+      "owned_files": [
+        "processor.py"
+      ]
+    },
+    {
+      "id": "report",
+      "description": "Implement report.py write_report(ledger, processor, stream) for two dicts mapping (order_id, currency) to integer cents and a writable text stream. Follow the exact report format, ordering and statuses.",
+      "depends_on": [],
+      "owner": "jan-pieprzyca",
+      "context_k": 32,
+      "owned_files": [
+        "report.py"
+      ]
+    },
+    {
+      "id": "cli",
+      "description": "Implement reconcile.py with the specified flags, output and error handling. Use ledger.read_ledger(path), processor.read_processor(path) and report.write_report(ledger, processor, stream).",
+      "depends_on": [
+        "ledger",
+        "processor",
+        "report"
+      ],
+      "owner": "michal-taczka",
+      "context_k": 32,
+      "owned_files": [
+        "reconcile.py"
+      ]
+    }
+  ],
+  "acceptance_criteria": [
+    "Meet every requirement of the supplied brief and preserve existing behavior covered by regression tests."
+  ]
+}

@@ -2,5 +2,8 @@
 name = "agentic-software-house"
 version = "0.1.0"
 description = "A small software house simulator"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = []
+
+[project.optional-dependencies]
+tracking = ["mlflow>=3.5,<4"]

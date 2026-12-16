@@ -1,0 +1,12 @@
+diff --git a/warehouse_report.py b/warehouse_report.py
+--- a/warehouse_report.py
++++ b/warehouse_report.py
+@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
+             f"Error: malformed JSON in {filepath}: {exc}",
+             file=sys.stderr,
+         )
+-        return 2
++        return 1
+     except (OSError, UnicodeDecodeError) as exc:
+         print(f"Error: cannot read file {filepath}: {exc}", file=sys.stderr)
+         return 2
