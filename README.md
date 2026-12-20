@@ -4,7 +4,7 @@ I built a small software house and replaced the people with local AI agents. Eac
 
 The office is called Duck Studio. Everyone’s a duck.
 
-**[Play the interactive demo](https://kakasher.github.io/agentic-software-house/)** · [Watch the one-minute video](https://kakasher.github.io/agentic-software-house/duck-studio.mp4) · [Architecture](docs/architecture.md)
+**[Play the interactive demo](https://kakasher.github.io/agentic-software-house/)** · [Watch the one-minute video](https://kakasher.github.io/agentic-software-house/duck-studio.mp4) · [Slides (EN/PL)](https://kakasher.github.io/agentic-software-house/presentation/) · [Architecture](docs/architecture.md)
 
 [![The Duck Studio team at work. Open the interactive replay.](docs/media/duck-studio.gif)](https://kakasher.github.io/agentic-software-house/)
 

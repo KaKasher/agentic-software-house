@@ -1,0 +1,2671 @@
+<!DOCTYPE html>
+<html lang="pl" data-lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#e2dac6" />
+  <title>Duck Studio · Agentic Software House — Prezentacja</title>
+  <meta name="description" content="Agentic Software House (Duck Studio) — prezentacja symulacji zespołu programistycznego lokalnymi modelami LLM na 1x RTX 3090." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' shape-rendering='crispEdges'%3E%3Crect x='3' y='0' width='5' height='1' fill='%23151220'/%3E%3Crect x='2' y='1' width='8' height='2' fill='%23151220'/%3E%3Crect x='1' y='3' width='9' height='6' fill='%23151220'/%3E%3Crect x='2' y='9' width='7' height='2' fill='%23151220'/%3E%3Crect x='3' y='11' width='5' height='1' fill='%23151220'/%3E%3Crect x='3' y='1' width='5' height='2' fill='%23dc2632'/%3E%3Crect x='4' y='1' width='2' height='1' fill='%23ff6a70'/%3E%3Crect x='2' y='2' width='8' height='1' fill='%23b61626'/%3E%3Crect x='2' y='3' width='7' height='7' fill='%23ffd43b'/%3E%3Crect x='3' y='3' width='4' height='2' fill='%23ffe878'/%3E%3Crect x='2' y='8' width='7' height='2' fill='%23f0a61c'/%3E%3Crect x='4' y='5' width='1' height='2' fill='%23151220'/%3E%3Crect x='4' y='5' width='1' height='1' fill='%23ffffff'/%3E%3Crect x='8' y='6' width='3' height='2' fill='%23f47e20'/%3E%3Crect x='9' y='6' width='2' height='1' fill='%23ffaa44'/%3E%3Crect x='11' y='6' width='1' height='2' fill='%23151220'/%3E%3Crect x='8' y='8' width='3' height='1' fill='%23151220'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:ital,wght@0,500;0,600;0,700;0,800;0,900;1,500;1,600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <style>
+    /* ═══════════════════════════════════════════════════════════════════════
+       Duck Software House — Cozy Tactile Pixel-Studio Presentation Theme
+       Palette locked to web/src/styles/studio.css, experiments.css, demo.css
+       ═══════════════════════════════════════════════════════════════════════ */
+    :root {
+      --ink: #151220;
+      --ink-soft: #3a3247;
+      --ink-muted: #665b73;
+
+      --mat-bg: #e2dac6;
+      --paper: #fbf7ec;
+      --paper-hi: #fffdf7;
+      --paper-warm: #f1e7d1;
+      --paper-inset: #e8dcc2;
+      --oak: #e5d1ab;
+      --oak-deep: #c9ab78;
+
+      --gold: #ffd43b;
+      --gold-hi: #ffe578;
+      --gold-soft: #fff2be;
+      --aqua: #5cc4e6;
+      --aqua-soft: #d7f3fc;
+      --mint: #38c27a;
+      --mint-soft: #d6f6e4;
+      --crimson: #e34a4f;
+      --crimson-soft: #fde0e1;
+      --coffee: #c87a42;
+      --coffee-soft: #f6e2cf;
+      --lavender: #8c7be0;
+      --lavender-soft: #eae5fb;
+      --slate-soft: #e6e2dc;
+
+      /* Per-duck accents from web/src/data/roster.ts */
+      --acc-ewa: #3e64b8;
+      --acc-tomek: #a21e44;
+      --acc-michal: #dc1826;
+      --acc-jan: #1fc4c8;
+      --acc-zaneta: #28ba78;
+      --acc-marek: #da3438;
+
+      --font-ui: 'Nunito', 'Quicksand', 'Segoe UI', 'Noto Sans', 'Ubuntu', ui-rounded, -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+      --shadow-tray: 0 4px 0 var(--ink), 0 10px 22px rgba(21, 18, 32, 0.14);
+      --shadow-btn: 0 2px 0 var(--ink);
+      --shadow-card: 4px 4px 0 var(--ink), 0 14px 32px rgba(21, 18, 32, 0.16);
+      --shadow-sm: 0 3px 0 var(--ink);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--mat-bg);
+      background-image: radial-gradient(#8a765830 1px, transparent 1px);
+      background-size: 15px 15px;
+      color: var(--ink);
+      font-family: var(--font-ui);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    img.px {
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      display: block;
+    }
+
+    code, .mono {
+      font-family: var(--font-mono);
+    }
+
+    code {
+      background: var(--paper-warm);
+      border: 1px solid var(--oak-deep);
+      border-radius: 5px;
+      padding: 0 4px;
+      font-size: 0.88em;
+      color: var(--ink);
+    }
+
+    button, a.btn-pill {
+      font-family: var(--font-ui);
+      color: inherit;
+      cursor: pointer;
+    }
+
+    h1, h2, h3 {
+      font-weight: 800;
+    }
+
+    svg text {
+      font-family: var(--font-ui);
+    }
+
+    /* ── Chrome: Top Bar & Bottom Bar ─────────────────────────────────────── */
+    .deck-shell {
+      height: 100dvh;
+      display: grid;
+      grid-template-rows: 54px minmax(0, 1fr) 36px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 clamp(12px, 2.2vw, 28px);
+      background: var(--oak);
+      border-bottom: 2.5px solid var(--ink);
+      z-index: 20;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 1rem;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+    }
+
+    .brand svg {
+      width: 28px;
+      height: 28px;
+      flex: 0 0 auto;
+    }
+
+    .section-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border: 2px solid var(--ink);
+      border-radius: 999px;
+      background: var(--gold-soft);
+      font: 700 0.72rem var(--font-mono);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .topbar-spacer { flex: 1; }
+
+    .nav-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .tb-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 32px;
+      padding: 0 10px;
+      border: 2px solid var(--ink);
+      border-radius: 9px;
+      background: var(--paper-hi);
+      box-shadow: var(--shadow-btn);
+      font-size: 0.8rem;
+      font-weight: 700;
+      transition: transform 80ms ease, background 120ms ease;
+      white-space: nowrap;
+    }
+
+    .tb-btn:hover { background: var(--gold-soft); }
+    .tb-btn:active { transform: translateY(2px); box-shadow: none; }
+    .tb-btn[aria-pressed="true"] { background: var(--gold); }
+    .tb-btn.icon-only { width: 32px; padding: 0; font-size: 0.95rem; }
+
+    .slide-counter {
+      font: 700 0.8rem var(--font-mono);
+      padding: 0 8px;
+      min-width: 62px;
+      text-align: center;
+    }
+
+    .stage {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+      padding: 8px clamp(12px, 2vw, 24px);
+      overflow: hidden;
+    }
+
+    .slide {
+      display: none;
+      width: min(1360px, 96vw);
+      height: 100%;
+      min-height: 0;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: clamp(8px, 1.3vh, 14px);
+      background: var(--paper);
+      border: 2.5px solid var(--ink);
+      border-radius: 18px;
+      box-shadow: var(--shadow-card);
+      padding: clamp(14px, 2.2vh, 24px) clamp(18px, 2.5vw, 32px);
+      overflow-y: auto;
+      scrollbar-width: thin;
+      position: relative;
+    }
+
+    .slide.active {
+      display: flex;
+      animation: slideIn 170ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .slide-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 2px dashed var(--oak-deep);
+      padding-bottom: clamp(6px, 1vh, 10px);
+      flex: 0 0 auto;
+    }
+
+    .slide-head h2 {
+      margin: 0;
+      font-size: clamp(1.28rem, 2.25vw, 1.92rem);
+      line-height: 1.08;
+      letter-spacing: -0.025em;
+    }
+
+    .slide-head .kicker {
+      font: 700 0.68rem var(--font-mono);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+      margin-bottom: 2px;
+    }
+
+    .slide-head .head-sub {
+      margin: 0;
+      font-size: clamp(0.76rem, 1.05vw, 0.88rem);
+      color: var(--ink-soft);
+      text-align: right;
+      max-width: 44%;
+    }
+
+    .slide-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: clamp(8px, 1.2vh, 13px);
+    }
+
+    /* ── Bottom Bar ───────────────────────────────────────────────────────── */
+    .bottombar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 0 clamp(12px, 2.2vw, 28px);
+      background: var(--paper-warm);
+      border-top: 2px solid var(--ink);
+      font-size: 0.72rem;
+    }
+
+    .progress-track {
+      flex: 0 0 clamp(80px, 14vw, 180px);
+      height: 10px;
+      border: 1.5px solid var(--ink);
+      border-radius: 999px;
+      background: var(--paper-inset);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 7.7%;
+      background: var(--gold);
+      transition: width 180ms ease;
+    }
+
+    .dots {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      justify-content: center;
+    }
+
+    .dot {
+      width: 11px;
+      height: 11px;
+      padding: 0;
+      border: 1.5px solid var(--ink);
+      border-radius: 999px;
+      background: var(--paper-hi);
+      transition: width 140ms ease, background 140ms ease;
+    }
+
+    .dot:hover { background: var(--gold-soft); }
+    .dot.active { width: 24px; background: var(--gold); }
+
+    .kbd-hint {
+      font: 600 0.68rem var(--font-mono);
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    /* ── Reusable Cards, Badges & Layouts ─────────────────────────────────── */
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(10px, 1.4vw, 16px); }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(8px, 1.1vw, 12px); }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(8px, 1.1vw, 12px); }
+    .flex-1 { flex: 1 1 auto; min-height: 0; }
+
+    .card {
+      background: var(--paper-hi);
+      border: 2px solid var(--ink);
+      border-radius: 13px;
+      box-shadow: var(--shadow-sm);
+      padding: clamp(9px, 1.25vh, 14px) clamp(11px, 1.3vw, 16px);
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .card.warm { background: var(--paper-warm); }
+    .card.gold { background: var(--gold-soft); }
+    .card.aqua { background: var(--aqua-soft); }
+    .card.mint { background: var(--mint-soft); }
+    .card.crimson { background: var(--crimson-soft); }
+    .card.lavender { background: var(--lavender-soft); }
+    .card.coffee { background: var(--coffee-soft); }
+
+    .card h3 {
+      margin: 0 0 4px;
+      font-size: clamp(0.88rem, 1.2vw, 1.04rem);
+      line-height: 1.15;
+    }
+
+    .card p, .card li {
+      margin: 0;
+      font-size: clamp(0.75rem, 1.02vw, 0.87rem);
+      line-height: 1.34;
+      color: var(--ink-soft);
+    }
+
+    .card ul {
+      margin: 4px 0 0;
+      padding-left: 1.15em;
+    }
+
+    .card li + li { margin-top: 3px; }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border: 1.5px solid var(--ink);
+      border-radius: 999px;
+      background: var(--paper-hi);
+      font: 700 0.68rem var(--font-mono);
+      white-space: nowrap;
+    }
+
+    .pill.gold { background: var(--gold); }
+    .pill.aqua { background: var(--aqua-soft); }
+    .pill.mint { background: var(--mint-soft); color: #124b32; }
+    .pill.crimson { background: var(--crimson-soft); color: #7a1e22; }
+    .pill.lavender { background: var(--lavender-soft); }
+
+    .badge-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+    .takeaway {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border: 2px solid var(--ink);
+      border-radius: 12px;
+      background: var(--gold);
+      box-shadow: var(--shadow-sm);
+      font-size: clamp(0.78rem, 1.05vw, 0.9rem);
+      font-weight: 600;
+      flex: 0 0 auto;
+    }
+
+    .kpi-card {
+      background: var(--paper-hi);
+      border: 2px solid var(--ink);
+      border-radius: 12px;
+      box-shadow: var(--shadow-sm);
+      padding: 8px 10px;
+      text-align: center;
+    }
+
+    .kpi-val {
+      font: 700 clamp(1.25rem, 2.2vw, 1.75rem) var(--font-mono);
+      line-height: 1.05;
+      color: var(--ink);
+    }
+
+    .kpi-lbl {
+      font-size: 0.72rem;
+      color: var(--ink-muted);
+      margin-top: 2px;
+      font-weight: 600;
+    }
+
+    .svg-box {
+      background: var(--paper-hi);
+      border: 2px solid var(--ink);
+      border-radius: 13px;
+      box-shadow: var(--shadow-sm);
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+    }
+
+    .svg-box svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* ── Slide 1: Hero ────────────────────────────────────────────────────── */
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.15fr;
+      gap: clamp(16px, 2.5vw, 30px);
+      align-items: center;
+      height: 100%;
+      min-height: 0;
+    }
+
+    .hero-left {
+      display: flex;
+      flex-direction: column;
+      gap: clamp(10px, 1.7vh, 18px);
+      justify-content: center;
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-self: flex-start;
+      padding: 5px 12px;
+      border: 2px solid var(--ink);
+      border-radius: 999px;
+      background: var(--paper-hi);
+      box-shadow: var(--shadow-btn);
+      font: 700 clamp(0.62rem, 0.85vw, 0.74rem) var(--font-mono);
+      letter-spacing: 0.03em;
+    }
+
+    .hero-title {
+      margin: 0;
+      font-size: clamp(2.1rem, 4.4vw, 3.8rem);
+      font-weight: 900;
+      line-height: 0.98;
+      letter-spacing: -0.04em;
+    }
+
+    .hero-title mark {
+      background: var(--gold);
+      padding: 0 8px;
+      border-radius: 10px;
+      border: 2.5px solid var(--ink);
+      box-shadow: 0 4px 0 var(--ink);
+      display: inline-block;
+      margin-top: 4px;
+    }
+
+    .hero-sub {
+      margin: 0;
+      font-size: clamp(0.95rem, 1.45vw, 1.25rem);
+      line-height: 1.32;
+      color: var(--ink-soft);
+      font-weight: 500;
+    }
+
+    .hero-right {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      height: 100%;
+      justify-content: center;
+      min-height: 0;
+    }
+
+    .gif-frame {
+      border: 2.5px solid var(--ink);
+      border-radius: 16px;
+      background: var(--ink);
+      box-shadow: var(--shadow-tray);
+      overflow: hidden;
+      flex: 0 1 auto;
+    }
+
+    .gif-frame img {
+      width: 100%;
+      max-height: 44vh;
+      object-fit: cover;
+      display: block;
+    }
+
+    .duck-strip {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 6px;
+      background: var(--gold-soft);
+      border: 2px solid var(--ink);
+      border-radius: 14px;
+      box-shadow: var(--shadow-sm);
+      padding: 8px 10px;
+      text-align: center;
+    }
+
+    .duck-mini {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .duck-mini img {
+      height: clamp(44px, 7.6vh, 66px);
+      width: auto;
+    }
+
+    .duck-mini span {
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .duck-strip-note {
+      text-align: center;
+      font-size: 0.78rem;
+      color: var(--ink-soft);
+      font-weight: 600;
+      margin: 0;
+    }
+
+    /* ── Slide 3: Roster 3x2 ──────────────────────────────────────────────── */
+    .roster-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-rows: repeat(2, minmax(0, 1fr));
+      gap: clamp(8px, 1.2vw, 14px);
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+
+    .duck-card {
+      background: var(--paper-hi);
+      border: 2px solid var(--ink);
+      border-top: 7px solid var(--accent, var(--ink));
+      border-radius: 13px;
+      box-shadow: var(--shadow-sm);
+      padding: clamp(8px, 1.1vh, 12px) 12px;
+      display: grid;
+      grid-template-columns: 78px minmax(0, 1fr);
+      gap: 10px;
+      align-items: center;
+      min-height: 0;
+    }
+
+    .duck-avatar {
+      background: var(--paper-warm);
+      border: 1.5px solid var(--ink);
+      border-radius: 11px;
+      height: clamp(78px, 13.5vh, 114px);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 4px;
+    }
+
+    .duck-avatar img {
+      max-height: 100%;
+      max-width: 100%;
+      object-fit: contain;
+    }
+
+    .duck-info {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .duck-info h3 { margin: 0; font-size: clamp(0.9rem, 1.25vw, 1.08rem); }
+    .duck-info p { margin: 0; font-size: clamp(0.71rem, 0.92vw, 0.81rem); line-height: 1.28; color: var(--ink-soft); }
+    .duck-spec { font: 600 0.65rem var(--font-mono); color: var(--ink-muted); }
+
+    /* ── Bars (Experiments & Models) ──────────────────────────────────────── */
+    .bar-list {
+      display: grid;
+      gap: 8px;
+      margin: 6px 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .bar-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 3px 10px;
+      align-items: center;
+    }
+
+    .bar-label {
+      grid-column: 1 / -1;
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 6px;
+      font-size: clamp(0.72rem, 0.95vw, 0.82rem);
+      font-weight: 700;
+    }
+
+    .bar-label small {
+      font: 600 0.66rem var(--font-mono);
+      color: var(--ink-muted);
+    }
+
+    .bar-track {
+      height: 16px;
+      border: 1.5px solid var(--ink);
+      border-radius: 5px;
+      background: var(--paper-inset);
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      background: var(--gold);
+      border-right: 1.5px solid var(--ink);
+    }
+
+    .bar-fill.aqua { background: var(--aqua); }
+    .bar-fill.mint { background: var(--mint); }
+    .bar-fill.crimson { background: var(--crimson); }
+    .bar-fill.lavender { background: var(--lavender); }
+    .bar-fill.muted { background: #bdb5a5; }
+
+    .bar-val {
+      font: 700 clamp(0.7rem, 0.9vw, 0.79rem) var(--font-mono);
+      white-space: nowrap;
+    }
+
+    /* ── Slide 5: Swap Visual ─────────────────────────────────────────────── */
+    .swap-stage {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 8px;
+      align-items: center;
+      margin-top: 6px;
+    }
+
+    .swap-box {
+      background: var(--paper-warm);
+      border: 2px solid var(--ink);
+      border-radius: 12px;
+      padding: 8px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+    }
+
+    .swap-box img {
+      height: clamp(68px, 12.5vh, 108px);
+      width: auto;
+    }
+
+    .swap-box strong { font-size: 0.78rem; }
+    .swap-box span { font: 600 0.64rem var(--font-mono); color: var(--ink-muted); }
+
+    .swap-arrow {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      font: 700 0.68rem var(--font-mono);
+      color: var(--ink);
+      gap: 2px;
+    }
+
+    /* ── Slide 7: Quotes ──────────────────────────────────────────────────── */
+    .quote-card {
+      background: var(--paper-hi);
+      border: 2px solid var(--ink);
+      border-left: 6px solid var(--accent, var(--ink));
+      border-radius: 12px;
+      box-shadow: var(--shadow-sm);
+      padding: 8px 11px;
+      display: grid;
+      grid-template-columns: 48px minmax(0, 1fr);
+      gap: 9px;
+      align-items: center;
+    }
+
+    .quote-card img {
+      width: 48px;
+      height: auto;
+      max-height: 60px;
+      object-fit: contain;
+    }
+
+    .quote-meta {
+      font: 700 0.66rem var(--font-mono);
+      color: var(--ink-muted);
+      margin-bottom: 2px;
+    }
+
+    .quote-card blockquote {
+      margin: 0;
+      font-size: clamp(0.73rem, 0.96vw, 0.84rem);
+      line-height: 1.3;
+      color: var(--ink);
+    }
+
+    /* ── Slide 8: Chat Thread (Story #1) ──────────────────────────────────── */
+    .chat-flow {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: clamp(8px, 1.1vw, 12px);
+      flex: 1 1 auto;
+      min-height: 0;
+      align-content: stretch;
+    }
+
+    .chat-step {
+      background: var(--paper-hi);
+      border: 2px solid var(--ink);
+      border-radius: 14px;
+      box-shadow: var(--shadow-sm);
+      padding: clamp(9px, 1.25vh, 13px) 13px;
+      display: grid;
+      grid-template-columns: 72px minmax(0, 1fr);
+      gap: 12px;
+      align-items: center;
+      position: relative;
+    }
+
+    .chat-step.s1 { background: var(--mint-soft); }
+    .chat-step.s2 { background: var(--gold-soft); }
+    .chat-step.s3 { background: var(--paper-warm); }
+    .chat-step.s4 { background: var(--crimson-soft); }
+
+    .chat-avatar {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .chat-avatar img {
+      width: 66px;
+      max-height: 82px;
+      object-fit: contain;
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1.5px solid var(--ink);
+      background: var(--paper-hi);
+      font: 700 0.62rem var(--font-mono);
+    }
+
+    .chat-step h3 { margin: 0 0 4px; font-size: clamp(0.84rem, 1.12vw, 0.98rem); }
+    .chat-step blockquote {
+      margin: 0 0 5px;
+      padding: 5px 8px;
+      background: var(--paper-hi);
+      border: 1.5px solid var(--ink);
+      border-radius: 9px;
+      font-size: clamp(0.71rem, 0.93vw, 0.81rem);
+      line-height: 1.28;
+      font-style: italic;
+    }
+
+    .chat-step ul {
+      margin: 4px 0 0;
+      padding-left: 1.15em;
+      font-size: clamp(0.72rem, 0.92vw, 0.8rem);
+      line-height: 1.28;
+    }
+
+    .chat-step li + li { margin-top: 2px; }
+
+    /* ── Slide 11: Time Breakdown Stacked Bar ─────────────────────────────── */
+    .timeline-card {
+      background: var(--paper-hi);
+      border: 2px solid var(--ink);
+      border-radius: 13px;
+      box-shadow: var(--shadow-sm);
+      padding: 10px 14px;
+    }
+
+    .stacked-bar {
+      display: flex;
+      height: 36px;
+      border: 2px solid var(--ink);
+      border-radius: 8px;
+      overflow: hidden;
+      margin-top: 6px;
+      font: 700 0.72rem var(--font-mono);
+    }
+
+    .seg {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .seg + .seg { border-left: 2px solid var(--ink); }
+    .seg.s-par { width: 25.6%; background: var(--mint); color: var(--ink); }
+    .seg.s-wire { width: 14.0%; background: var(--aqua); color: var(--ink); }
+    .seg.s-rev { width: 60.4%; background: var(--gold); color: var(--ink); }
+
+    .seg-legend {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 5px;
+      font-size: 0.72rem;
+      color: var(--ink-soft);
+      flex-wrap: wrap;
+    }
+
+    /* ── Slide 12: UI Media & CTA ─────────────────────────────────────────── */
+    .media-stack {
+      display: grid;
+      grid-template-rows: minmax(0, 1.05fr) minmax(0, 1fr);
+      gap: 10px;
+      min-height: 0;
+      height: 100%;
+    }
+
+    .shot-card {
+      background: var(--paper-hi);
+      border: 2px solid var(--ink);
+      border-radius: 13px;
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .shot-card img {
+      width: 100%;
+      flex: 1 1 auto;
+      min-height: 0;
+      object-fit: cover;
+      object-position: top center;
+      display: block;
+    }
+
+    .shot-card.contain {
+      background: #e2dac6;
+    }
+
+    .shot-card.contain img {
+      object-fit: contain;
+      object-position: center;
+      background: #e2dac6;
+    }
+
+    .shot-card.charts img {
+      object-fit: cover;
+      object-position: center 26%;
+    }
+
+    .shot-card .cap {
+      padding: 4px 10px;
+      border-top: 1.5px solid var(--ink);
+      background: var(--paper-warm);
+      font: 700 0.68rem var(--font-mono);
+      color: var(--ink-soft);
+    }
+
+    .btn-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border: 2.5px solid var(--ink);
+      border-radius: 12px;
+      background: var(--gold);
+      box-shadow: var(--shadow-sm);
+      text-decoration: none;
+      font-weight: 700;
+      font-size: clamp(0.84rem, 1.1vw, 0.96rem);
+      color: var(--ink);
+      transition: transform 80ms ease, background 120ms ease;
+    }
+
+    .btn-cta:hover { background: var(--gold-hi); }
+    .btn-cta:active { transform: translateY(2px); box-shadow: none; }
+
+    /* ── Slide 13: Finale Parade ──────────────────────────────────────────── */
+    .parade {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--gold-soft);
+      border: 2px solid var(--ink);
+      border-radius: 14px;
+      box-shadow: var(--shadow-sm);
+      padding: 8px 18px;
+      flex: 0 0 auto;
+    }
+
+    .parade-ducks {
+      display: flex;
+      align-items: flex-end;
+      gap: clamp(6px, 1vw, 14px);
+    }
+
+    .parade-ducks img {
+      height: clamp(50px, 8.8vh, 78px);
+      width: auto;
+    }
+
+    .parade-end {
+      text-align: right;
+    }
+
+    .parade-end strong {
+      display: block;
+      font-size: clamp(1rem, 1.65vw, 1.4rem);
+      letter-spacing: -0.02em;
+    }
+
+    .parade-end span {
+      font: 600 0.72rem var(--font-mono);
+      color: var(--ink-muted);
+    }
+
+    .check-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 6px 8px;
+      background: var(--paper-warm);
+      border: 1.5px solid var(--ink);
+      border-radius: 9px;
+      font-size: clamp(0.74rem, 0.98vw, 0.84rem);
+      line-height: 1.28;
+    }
+
+    .check-box {
+      flex: 0 0 auto;
+      width: 16px;
+      height: 16px;
+      border: 2px solid var(--ink);
+      border-radius: 4px;
+      background: var(--paper-hi);
+      margin-top: 2px;
+    }
+
+    /* ── Grid Overlay (G) & Speaker Notes (N) ─────────────────────────────── */
+    .grid-modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(21, 18, 32, 0.56);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 60;
+      padding: 20px;
+    }
+
+    .grid-modal.open { display: flex; }
+
+    .grid-dialog {
+      width: min(1060px, 95vw);
+      max-height: 88dvh;
+      background: var(--paper);
+      border: 3px solid var(--ink);
+      border-radius: 18px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .grid-dialog-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 18px;
+      background: var(--oak);
+      border-bottom: 2px solid var(--ink);
+    }
+
+    .grid-dialog-head h3 { margin: 0; font-size: 1.05rem; }
+
+    .grid-items {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 10px;
+      padding: 16px;
+      overflow-y: auto;
+    }
+
+    .grid-item {
+      text-align: left;
+      padding: 10px 12px;
+      border: 2px solid var(--ink);
+      border-radius: 12px;
+      background: var(--paper-hi);
+      box-shadow: var(--shadow-btn);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .grid-item:hover { background: var(--gold-soft); }
+    .grid-item.current { background: var(--gold); }
+    .grid-item .gn { font: 700 0.7rem var(--font-mono); color: var(--ink-muted); }
+    .grid-item .gt { font-weight: 700; font-size: 0.85rem; line-height: 1.2; }
+
+    .notes-bar {
+      position: fixed;
+      left: 50%;
+      bottom: 44px;
+      transform: translateX(-50%);
+      width: min(1100px, 92vw);
+      background: #231e31f2;
+      color: #fbf7ec;
+      border: 2px solid var(--gold);
+      border-radius: 12px;
+      padding: 9px 15px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      display: none;
+      align-items: center;
+      gap: 10px;
+      z-index: 40;
+      font-size: 0.84rem;
+      line-height: 1.35;
+    }
+
+    .notes-bar.open { display: flex; }
+    .notes-bar .nt-tag {
+      flex: 0 0 auto;
+      background: var(--gold);
+      color: var(--ink);
+      border-radius: 6px;
+      padding: 2px 7px;
+      font: 700 0.68rem var(--font-mono);
+      text-transform: uppercase;
+    }
+
+    .story-quote-mini {
+      padding: 5px 8px;
+      background: var(--paper-warm);
+      border-left: 3px solid var(--ink);
+      border-radius: 0 6px 6px 0;
+      font-size: clamp(0.7rem, 0.9vw, 0.79rem);
+      line-height: 1.28;
+      margin-top: 4px;
+    }
+
+    /* ── Language Toggle (PL | EN) ────────────────────────────────────────── */
+    [data-lang="en"] .lang-pl { display: none !important; }
+    [data-lang="pl"] .lang-en { display: none !important; }
+
+    .lang-switch {
+      display: inline-flex;
+      height: 32px;
+      border: 2px solid var(--ink);
+      border-radius: 9px;
+      overflow: hidden;
+      background: var(--paper-hi);
+      box-shadow: var(--shadow-btn);
+      flex: 0 0 auto;
+    }
+
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      padding: 0 9px;
+      font: 700 0.74rem var(--font-mono);
+      color: var(--ink);
+      transition: background 120ms ease;
+      white-space: nowrap;
+    }
+
+    .lang-btn + .lang-btn {
+      border-left: 1.5px solid var(--ink);
+    }
+
+    .lang-btn:hover { background: var(--gold-soft); }
+    .lang-btn[aria-pressed="true"] { background: var(--gold); }
+
+    /* ── Responsive safety ────────────────────────────────────────────────── */
+    @media (max-width: 960px) {
+      .hero-grid, .roster-grid, .chat-flow, .grid-2, .grid-3, .grid-4 {
+        grid-template-columns: 1fr;
+      }
+      .kbd-hint, .section-pill { display: none; }
+      .slide-head .head-sub { display: none; }
+    }
+
+    /* ── Print to PDF (1 slide per landscape page) ────────────────────────── */
+    @page { size: landscape; margin: 0; }
+    @media print {
+      html, body { height: auto; overflow: visible; background: var(--mat-bg); }
+      .topbar, .bottombar, .notes-bar, .grid-modal { display: none !important; }
+      .deck-shell { display: block; height: auto; }
+      .stage { display: block; padding: 0; overflow: visible; }
+      .slide {
+        display: flex !important;
+        width: 100vw;
+        height: 100vh;
+        border-radius: 0;
+        box-shadow: none;
+        break-after: page;
+        page-break-after: always;
+        overflow: hidden;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="deck-shell">
+    <!-- ── Top Navigation Bar ──────────────────────────────────────────── -->
+    <header class="topbar">
+      <div class="brand">
+        <!-- Exact pixel duck emblem from web/src/ui/pixelIcons.ts -->
+        <svg viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true">
+          <rect x="3" y="0" width="5" height="1" fill="#151220"/>
+          <rect x="2" y="1" width="8" height="2" fill="#151220"/>
+          <rect x="1" y="3" width="9" height="6" fill="#151220"/>
+          <rect x="2" y="9" width="7" height="2" fill="#151220"/>
+          <rect x="3" y="11" width="5" height="1" fill="#151220"/>
+          <rect x="3" y="1" width="5" height="2" fill="#dc2632"/>
+          <rect x="4" y="1" width="2" height="1" fill="#ff6a70"/>
+          <rect x="2" y="2" width="8" height="1" fill="#b61626"/>
+          <rect x="2" y="3" width="7" height="7" fill="#ffd43b"/>
+          <rect x="3" y="3" width="4" height="2" fill="#ffe878"/>
+          <rect x="2" y="8" width="7" height="2" fill="#f0a61c"/>
+          <rect x="4" y="5" width="1" height="2" fill="#151220"/>
+          <rect x="4" y="5" width="1" height="1" fill="#ffffff"/>
+          <rect x="8" y="6" width="3" height="2" fill="#f47e20"/>
+          <rect x="9" y="6" width="2" height="1" fill="#ffaa44"/>
+          <rect x="11" y="6" width="1" height="2" fill="#151220"/>
+          <rect x="8" y="8" width="3" height="1" fill="#151220"/>
+        </svg>
+        <span>Duck Studio · Agentic Software House</span>
+      </div>
+      <span class="section-pill" id="section-pill">Start</span>
+      <div class="topbar-spacer"></div>
+      <div class="nav-group">
+        <button class="tb-btn icon-only" id="btn-prev" title="Poprzedni slajd (←)" aria-label="Poprzedni slajd">←</button>
+        <span class="slide-counter" id="slide-counter">01 / 13</span>
+        <button class="tb-btn icon-only" id="btn-next" title="Następny slajd (→)" aria-label="Następny slajd">→</button>
+      </div>
+      <div class="nav-group">
+        <div class="lang-switch" role="group" aria-label="Language / Język">
+          <button type="button" class="lang-btn" data-set-lang="pl" aria-pressed="true">PL</button>
+          <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="false">EN</button>
+        </div>
+        <button class="tb-btn" id="btn-grid" title="Siatka slajdów (G)" aria-pressed="false">Siatka (G)</button>
+        <button class="tb-btn" id="btn-notes" title="Notatki prelegenta (N)" aria-pressed="false">Notatki (N)</button>
+        <button class="tb-btn" id="btn-fs" title="Pełny ekran (F)" aria-pressed="false">Pełny ekran (F)</button>
+      </div>
+    </header>
+
+    <!-- ── Slide Stage ─────────────────────────────────────────────────── -->
+    <main class="stage" id="stage">
+
+      <!-- ═════════════════════ SLIDE 1: HERO ═══════════════════════════ -->
+      <section class="slide active" data-section="Start" data-section-en="Start"
+               data-title="Agentic Software House — Duck Studio"
+               data-title-en="Agentic Software House — Duck Studio"
+               data-note="Otwórz tezą: czy 6 małych lokalnych agentów na jednej karcie RTX 3090 potrafi jak mały software house dowieźć działający, przetestowany commit — i co zabawnego dzieje się, gdy zaczynają ze sobą rozmawiać?"
+               data-note-en="Open with the core thesis: can 6 small local agents on a single RTX 3090 act like a small software house and ship a working, tested commit — and what funny things happen when they start talking to each other?">
+        <div class="hero-grid">
+          <div class="hero-left">
+            <span class="hero-eyebrow"><span class="lang-pl">1 × RTX 3090 (24 GB) · 6 AGENTÓW · 2 MODELE · ZERO CHMURY</span><span class="lang-en">1 × RTX 3090 (24 GB) · 6 AGENTS · 2 MODELS · ZERO CLOUD</span></span>
+            <h1 class="hero-title">Agentic<br/>Software House<br/><mark>Duck Studio</mark></h1>
+            <p class="hero-sub"><span class="lang-pl">Symulacja zespołu programistycznego napędzanego lokalnymi modelami LLM — od specyfikacji (<em>briefu</em>) do przetestowanego commita w Gicie.</span><span class="lang-en">A simulated software team powered by local LLMs — from a written <em>brief</em> to an integrated, tested Git commit.</span></p>
+            <div class="badge-row">
+              <span class="pill gold">Git worktrees</span>
+              <span class="pill aqua">Bubblewrap sandbox</span>
+              <span class="pill mint">Held-out evals</span>
+              <span class="pill lavender"><span class="lang-pl">Pamięć epizodyczna</span><span class="lang-en">Episodic memory</span></span>
+            </div>
+            <p style="margin:4px 0 0; font: 600 0.78rem var(--font-mono); color: var(--ink-muted);">
+              <span class="lang-pl">Nawigacja: strzałki ← → lub Spacja · Siatka (G) · Notatki (N) · Pełny ekran (F) · PL/EN (L)</span>
+              <span class="lang-en">Navigation: ← → or Space · Grid (G) · Notes (N) · Fullscreen (F) · PL/EN (L)</span>
+            </p>
+          </div>
+          <div class="hero-right">
+            <div class="gif-frame">
+              <img src="../media/duck-studio.gif" alt="Duck Studio animated office preview with working ducks" />
+            </div>
+            <div class="duck-strip">
+              <div class="duck-mini"><img class="px" src="assets/ewa.png" alt="Ewa Borsuk"/><span>Ewa</span></div>
+              <div class="duck-mini"><img class="px" src="assets/tomek.png" alt="Tomek Wróbel"/><span>Tomek</span></div>
+              <div class="duck-mini"><img class="px" src="assets/michal.png" alt="Michał Taczka"/><span>Michał</span></div>
+              <div class="duck-mini"><img class="px" src="assets/jan.png" alt="Jan Pieprzyca"/><span>Jan</span></div>
+              <div class="duck-mini"><img class="px" src="assets/zaneta.png" alt="Żaneta Żaba"/><span>Żaneta</span></div>
+              <div class="duck-mini"><img class="px" src="assets/marek.png" alt="Marek Marucha"/><span>Marek</span></div>
+            </div>
+            <p class="duck-strip-note"><span class="lang-pl">„Każdy agent ma rolę, osobowość, własne biurko i własny Git worktree”</span><span class="lang-en">“Every agent has a role, a personality, a desk, and its own Git worktree”</span></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 2: KONCEPCJA ══════════════════════ -->
+      <section class="slide" data-section="Koncepcja" data-section-en="Concept"
+               data-title="Założenie projektu i skala wykonania"
+               data-title-en="Project Premise &amp; Scope"
+               data-note="Podkreśl różnicę między pojedynczym promptem a izolowanym workflow z rolami i niezależną oceną held-out. Zwróć uwagę na skalę: 150 testów i 30 briefów, a nie prosty skrypt demo."
+               data-note-en="Highlight the contrast between a single prompt and an isolated role-based workflow with independent held-out grading. Emphasize scope: 150 tests and 30 briefs, not a toy script.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker"><span class="lang-pl">Koncepcja i zakres</span><span class="lang-en">Concept &amp; Scope</span></div>
+            <h2><span class="lang-pl">Założenie projektu i skala wykonania</span><span class="lang-en">Project Premise &amp; Scope</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">Python orchestrator + Node.js harness (Pi) + lokalne <code>llama.cpp</code></span><span class="lang-en">Python orchestrator + Node.js harness (Pi) + local <code>llama.cpp</code></span></p>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 flex-1" style="grid-template-columns: 0.92fr 1.28fr; align-items: stretch;">
+            <div style="display:grid; grid-template-rows: repeat(3, minmax(0, 1fr)); gap:10px; min-height:0;">
+              <div class="card aqua" style="display:flex; flex-direction:column; justify-content:center;">
+                <h3><span class="lang-pl">1. Punkt wyjścia (eksperyment)</span><span class="lang-en">1. Starting Point (Experiment)</span></h3>
+                <p><span class="lang-pl">Celem był otwarty eksperyment inżynierski: co realnie da się dziś zbudować w 100% lokalnie na jednej konsumenckiej karcie graficznej (<strong>RTX 3090</strong>), wykorzystując małe otwarte modele LLM.</span><span class="lang-en">An open engineering experiment: what can realistically be built 100% locally on a single consumer GPU (<strong>RTX 3090</strong>) using small open-weight LLMs?</span></p>
+              </div>
+              <div class="card gold" style="display:flex; flex-direction:column; justify-content:center;">
+                <h3><span class="lang-pl">2. Założenie</span><span class="lang-en">2. Premise</span></h3>
+                <p><span class="lang-pl">Sprawdzamy, czy podział pracy na role jak w małym software housie (lider, równolegli programiści, peer review, integracja i niezależny reviewer końcowy) pozwala małym modelom dowozić działający kod.</span><span class="lang-en">Test whether splitting work into software-house roles (lead, parallel workers, peer review, integration, and independent final reviewer) lets small models deliver working code.</span></p>
+              </div>
+              <div class="card mint" style="display:flex; flex-direction:column; justify-content:center;">
+                <h3><span class="lang-pl">3. Cel końcowy</span><span class="lang-en">3. End Goal</span></h3>
+                <p><span class="lang-pl">W pełni automatyczna ścieżka od pliku specyfikacji (<em>briefu</em>) do zintegrowanego, przetestowanego i zrecenzowanego <strong>commita w Gicie</strong> — plus powtarzalne logi i ukryty grader (<code>eval/grade.py</code>).</span><span class="lang-en">An automated pipeline from a written <em>brief</em> to an integrated, tested, reviewed <strong>Git commit</strong> — with reproducible logs and a held-out grader (<code>eval/grade.py</code>).</span></p>
+              </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+              <div class="svg-box flex-1">
+                <svg viewBox="0 0 640 270" role="img" aria-label="Single prompt vs Duck Studio comparison">
+                  <defs>
+                    <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#151220"/>
+                    </marker>
+                  </defs>
+                  <!-- Top track: Single prompt -->
+                  <rect x="12" y="14" width="616" height="86" rx="12" fill="#fde0e1" stroke="#151220" stroke-width="2.5"/>
+                  <text x="26" y="37" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#7a1e22" data-en="CLASSIC SINGLE PROMPT">KLASYCZNY POJEDYNCZY PROMPT</text>
+                  <rect x="28" y="48" width="125" height="38" rx="8" fill="#fffdf7" stroke="#151220" stroke-width="2"/>
+                  <text x="90" y="71" text-anchor="middle" font-size="12" font-weight="700" fill="#151220" data-en="Brief + full repo">Brief + cały kod</text>
+                  <line x1="153" y1="67" x2="205" y2="67" stroke="#151220" stroke-width="2.5" marker-end="url(#arr2)"/>
+                  <rect x="208" y="48" width="160" height="38" rx="8" fill="#fffdf7" stroke="#151220" stroke-width="2"/>
+                  <text x="288" y="65" text-anchor="middle" font-size="11.5" font-weight="700" fill="#151220" data-en="1 model, 1 context">1 model w 1 kontekście</text>
+                  <text x="288" y="79" text-anchor="middle" font-size="10" fill="#665b73" data-en="(grades its own work)">(sam siebie ocenia)</text>
+                  <line x1="368" y1="67" x2="420" y2="67" stroke="#151220" stroke-width="2.5" marker-end="url(#arr2)"/>
+                  <rect x="423" y="48" width="186" height="38" rx="8" fill="#e34a4f" stroke="#151220" stroke-width="2"/>
+                  <text x="516" y="71" text-anchor="middle" font-size="11.5" font-weight="700" fill="#fffdf7" data-en="“Done!” (hidden bugs)">„Gotowe!” (ukryte bugi)</text>
+
+                  <!-- Bottom track: Duck Studio -->
+                  <rect x="12" y="118" width="616" height="138" rx="12" fill="#d6f6e4" stroke="#151220" stroke-width="2.5"/>
+                  <text x="26" y="141" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#124b32">AGENTIC SOFTWARE HOUSE (DUCK STUDIO)</text>
+
+                  <rect x="26" y="156" width="90" height="46" rx="8" fill="#fff2be" stroke="#151220" stroke-width="2"/>
+                  <text x="71" y="176" text-anchor="middle" font-size="11.5" font-weight="700" fill="#151220">Ewa (DAG)</text>
+                  <text x="71" y="191" text-anchor="middle" font-size="9.5" fill="#3a3247" data-en="plan + files">plan + pliki</text>
+
+                  <line x1="116" y1="179" x2="140" y2="179" stroke="#151220" stroke-width="2" marker-end="url(#arr2)"/>
+
+                  <!-- Parallel worktrees stack -->
+                  <rect x="143" y="149" width="118" height="20" rx="5" fill="#d7f3fc" stroke="#151220" stroke-width="1.8"/>
+                  <text x="202" y="163" text-anchor="middle" font-size="9.5" font-weight="700" fill="#151220">worktree T1 (3B)</text>
+                  <rect x="143" y="172" width="118" height="20" rx="5" fill="#d7f3fc" stroke="#151220" stroke-width="1.8"/>
+                  <text x="202" y="186" text-anchor="middle" font-size="9.5" font-weight="700" fill="#151220">worktree T2 (3B)</text>
+                  <rect x="143" y="195" width="118" height="20" rx="5" fill="#d7f3fc" stroke="#151220" stroke-width="1.8"/>
+                  <text x="202" y="209" text-anchor="middle" font-size="9.5" font-weight="700" fill="#151220">worktree T3/T4</text>
+
+                  <line x1="261" y1="179" x2="285" y2="179" stroke="#151220" stroke-width="2" marker-end="url(#arr2)"/>
+
+                  <rect x="288" y="156" width="96" height="46" rx="8" fill="#eae5fb" stroke="#151220" stroke-width="2"/>
+                  <text x="336" y="176" text-anchor="middle" font-size="11" font-weight="700" fill="#151220">Peer Review</text>
+                  <text x="336" y="191" text-anchor="middle" font-size="9.5" fill="#3a3247" data-en="debate (advisory)">debata (doradcza)</text>
+
+                  <line x1="384" y1="179" x2="408" y2="179" stroke="#151220" stroke-width="2" marker-end="url(#arr2)"/>
+
+                  <rect x="411" y="156" width="94" height="46" rx="8" fill="#ffd43b" stroke="#151220" stroke-width="2"/>
+                  <text x="458" y="176" text-anchor="middle" font-size="11" font-weight="700" fill="#151220">Tomek +</text>
+                  <text x="458" y="191" text-anchor="middle" font-size="9.5" fill="#151220" data-en="bwrap tests">testy bwrap</text>
+
+                  <line x1="505" y1="179" x2="528" y2="179" stroke="#151220" stroke-width="2" marker-end="url(#arr2)"/>
+
+                  <rect x="531" y="156" width="84" height="46" rx="8" fill="#38c27a" stroke="#151220" stroke-width="2"/>
+                  <text x="573" y="176" text-anchor="middle" font-size="11" font-weight="700" fill="#151220">Commit</text>
+                  <text x="573" y="191" text-anchor="middle" font-size="9.5" fill="#151220">+ held-out</text>
+
+                  <path d="M 458 202 L 458 238 L 202 238 L 202 218" fill="none" stroke="#151220" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr2)"/>
+                  <rect x="266" y="227" width="136" height="20" rx="6" fill="#fffdf7" stroke="#151220" stroke-width="1.5"/>
+                  <text x="334" y="241" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700" fill="#151220" data-en="selective rework">selektywny rework</text>
+                </svg>
+              </div>
+              <div class="grid-4">
+                <div class="kpi-card"><div class="kpi-val">30</div><div class="kpi-lbl"><span class="lang-pl">briefów w <code>briefs/</code></span><span class="lang-en">briefs in <code>briefs/</code></span></div></div>
+                <div class="kpi-card"><div class="kpi-val">3</div><div class="kpi-lbl"><span class="lang-pl">benchmarki + celowe bugi</span><span class="lang-en">benchmarks + defects</span></div></div>
+                <div class="kpi-card"><div class="kpi-val">150</div><div class="kpi-lbl"><span class="lang-pl">testów w 19 plikach</span><span class="lang-en">tests across 19 files</span></div></div>
+                <div class="kpi-card"><div class="kpi-val">39+</div><div class="kpi-lbl"><span class="lang-pl">zapisanych runów</span><span class="lang-en">saved runs</span></div></div>
+              </div>
+            </div>
+          </div>
+          <div class="takeaway">
+            <span>⚙️</span>
+            <span><span class="lang-pl">Ten sam orkiestrator obsługuje 3 tryby: <code>scripted</code> (symulacja bez GPU), <code>pi</code> (stały plan + żywe workery Pi) i <code>live</code> (pełny wieloagentowy zespół).</span><span class="lang-en">One orchestrator supports 3 modes: <code>scripted</code> (CPU simulation), <code>pi</code> (fixed plan + live Pi workers), and <code>live</code> (full multi-agent team).</span></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 3: ZESPÓŁ ═════════════════════════ -->
+      <section class="slide" data-section="Zespół" data-section-en="Team"
+               data-title="Zespół 6 kaczek: role, modele i charaktery"
+               data-title-en="Meet the 6 Ducks: Roles, Models &amp; Personas"
+               data-note="Przedstaw zespół jak obsadę serialu. Zwróć uwagę na asymetrię modeli: Ewa i Tomek to silniejszy Inkling 2 Mini, a 4 programistów to lekkie Nanbeige4.2-3B. Osobowości z config/agents.json realnie zmieniają styl rozmów!"
+               data-note-en="Introduce the team like a cast. Point out the model asymmetry: Ewa and Tomek run the stronger Inkling 2 Mini, while the 4 coders run lightweight Nanbeige4.2-3B. Personas from config/agents.json noticeably shape how they talk.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker"><span class="lang-pl">Obsada · config/agents.json</span><span class="lang-en">Roster · config/agents.json</span></div>
+            <h2><span class="lang-pl">Zespół 6 kaczek: role, modele i charaktery</span><span class="lang-en">Meet the 6 Ducks: Roles, Models &amp; Personas</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">Każda kaczka ma własny <code>persona_prompt</code>, specjalizacje i model</span><span class="lang-en">Each duck has its own <code>persona_prompt</code>, specialties, and model</span></p>
+        </div>
+        <div class="slide-body">
+          <div class="roster-grid">
+            <div class="duck-card" style="--accent: var(--acc-ewa);">
+              <div class="duck-avatar"><img class="px" src="assets/ewa.png" alt="Ewa Borsuk"/></div>
+              <div class="duck-info">
+                <h3>Ewa Borsuk</h3>
+                <div class="badge-row"><span class="pill aqua">Team Lead</span><span class="pill lavender">Inkling 2 Mini</span></div>
+                <p><span class="lang-pl">Spokojna i konkretna. Rozbija brief na DAG, przydziela wyłączne <code>owned_files</code>, rozwiązuje konflikty merge i eskalacje.</span><span class="lang-en">Calm and direct. Splits briefs into a DAG, assigns exclusive <code>owned_files</code>, and handles merge conflicts and escalations.</span></p>
+                <div class="duck-spec"><span class="lang-pl">planowanie · zakres · koordynacja</span><span class="lang-en">planning · scope · coordination</span></div>
+              </div>
+            </div>
+            <div class="duck-card" style="--accent: var(--acc-tomek);">
+              <div class="duck-avatar"><img class="px" src="assets/tomek.png" alt="Tomek Wróbel"/></div>
+              <div class="duck-info">
+                <h3>Tomek Wróbel</h3>
+                <div class="badge-row"><span class="pill crimson">Final Reviewer</span><span class="pill lavender">Inkling 2 Mini</span></div>
+                <p><span class="lang-pl">Suchy, sceptyczny i sprawiedliwy gatekeeper. Wymaga twardych dowodów z commita i testów — nie wierzy obietnicom.</span><span class="lang-en">Dry, skeptical, fair gatekeeper. Demands concrete evidence from the commit and tests — never trusts promises.</span></p>
+                <div class="duck-spec"><span class="lang-pl">code review · testy · decyzja release</span><span class="lang-en">code review · tests · release decision</span></div>
+              </div>
+            </div>
+            <div class="duck-card" style="--accent: var(--acc-michal);">
+              <div class="duck-avatar"><img class="px" src="assets/michal.png" alt="Michał Taczka"/></div>
+              <div class="duck-info">
+                <h3>Michał Taczka</h3>
+                <div class="badge-row"><span class="pill gold">Worker</span><span class="pill">Nanbeige4.2-3B</span></div>
+                <p><span class="lang-pl">Szybki inżynier API i integracji. Dowozi główny flow wcześnie — w pośpiechu potrafi pominąć przypadki brzegowe.</span><span class="lang-en">Fast API and integration engineer. Ships the main flow early — in a hurry, can miss edge cases.</span></p>
+                <div class="duck-spec"><span class="lang-pl">application code · HTTP APIs · integracja</span><span class="lang-en">application code · HTTP APIs · integration</span></div>
+              </div>
+            </div>
+            <div class="duck-card" style="--accent: var(--acc-jan);">
+              <div class="duck-avatar"><img class="px" src="assets/jan.png" alt="Jan Pieprzyca"/></div>
+              <div class="duck-info">
+                <h3>Jan Pieprzyca</h3>
+                <div class="badge-row"><span class="pill gold">Worker</span><span class="pill">Nanbeige4.2-3B</span></div>
+                <p><span class="lang-pl">Frontendowiec dbający o detale i „feeling” aplikacji. Czasem dopisuje nadmiarowy polish lub przysypia nad stawem.</span><span class="lang-en">Frontend duck who cares about polish and UX feel. Sometimes adds extra flair or naps by the pond.</span></p>
+                <div class="duck-spec">frontend · UI design · browser workflows</div>
+              </div>
+            </div>
+            <div class="duck-card" style="--accent: var(--acc-zaneta);">
+              <div class="duck-avatar"><img class="px" src="assets/zaneta.png" alt="Żaneta Żaba"/></div>
+              <div class="duck-info">
+                <h3>Żaneta Żaba</h3>
+                <div class="badge-row"><span class="pill gold">Worker</span><span class="pill">Nanbeige4.2-3B</span></div>
+                <p><span class="lang-pl">Sumienna i życzliwa inżynierka systemów. Pilnuje czystych interfejsów i tropi edge case’y między modułami.</span><span class="lang-en">Dependable, warm systems engineer. Keeps interfaces clean and hunts cross-module edge cases.</span></p>
+                <div class="duck-spec"><span class="lang-pl">backend · bazy danych · interfejsy</span><span class="lang-en">backend · data storage · interfaces</span></div>
+              </div>
+            </div>
+            <div class="duck-card" style="--accent: var(--acc-marek);">
+              <div class="duck-avatar"><img class="px" src="assets/marek.png" alt="Marek Marucha"/></div>
+              <div class="duck-info">
+                <h3>Marek Marucha</h3>
+                <div class="badge-row"><span class="pill gold">Worker</span><span class="pill">Nanbeige4.2-3B</span></div>
+                <p><span class="lang-pl">Wszechstronny debugger od trudnych zadań. Bezpośredni i zadziorny — potrafi się ostro postawić przy mglistym review.</span><span class="lang-en">Versatile debugger for hard problems. Blunt and feisty — pushes back hard on vague reviews.</span></p>
+                <div class="duck-spec"><span class="lang-pl">fullstack · systemy · debugowanie</span><span class="lang-en">fullstack · systems · debugging</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="takeaway">
+            <span>🧠</span>
+            <span><span class="lang-pl"><strong>Architektura dwumodelowa:</strong> silniejszy model planuje i pilnuje bramki jakości, a 4 lekkie sloty 3B piszą kod równolegle. Persony można wyłączyć flagą <code>--no-personas</code>.</span><span class="lang-en"><strong>Dual-model setup:</strong> the stronger model plans and guards quality, while 4 lightweight 3B slots code in parallel. Disable personas with <code>--no-personas</code>.</span></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 4: ARCHITEKTURA ═══════════════════ -->
+      <section class="slide" data-section="Architektura" data-section-en="Architecture"
+               data-title="Cykl życia briefu end-to-end"
+               data-title-en="End-to-End Brief Lifecycle"
+               data-note="Przejdź palcem po 7 krokach od lewej do prawej. Najważniejsze detale architektoniczne: (1) worker widzi tylko seed + swoich przodków w DAG, (2) peer review jest doradcze, (3) przy odrzuceniu wracają tylko wskazane zadania i ich potomkowie."
+               data-note-en="Walk left to right through the 7 steps. Key architectural choices: (1) workers see only the seed + their DAG ancestors, (2) peer review is advisory, (3) rejections re-run only flagged tasks and their dependents.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker">Pipeline · --backend live</div>
+            <h2><span class="lang-pl">Architektura: cykl życia briefu end-to-end</span><span class="lang-en">Architecture: End-to-End Brief Lifecycle</span></h2>
+          </div>
+          <p class="head-sub"><code>house/orchestrator.py</code> + <code>house/live/backend.py</code></p>
+        </div>
+        <div class="slide-body">
+          <div class="svg-box flex-1" style="padding: 10px 12px;">
+            <svg viewBox="0 0 1120 330" role="img" aria-label="7-stage task flow from brief to commit">
+              <defs>
+                <marker id="arr4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#151220"/>
+                </marker>
+                <marker id="arr4red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#e34a4f"/>
+                </marker>
+              </defs>
+
+              <!-- Lane header band -->
+              <rect x="16" y="12" width="1088" height="32" rx="8" fill="#f1e7d1" stroke="#c9ab78" stroke-width="1.5"/>
+              <text x="86" y="33" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#665b73">HOST / BWRAP</text>
+              <text x="234" y="33" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#3e64b8">INKLING 2 MINI</text>
+              <text x="488" y="33" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#9a6e00" data-en="NANBEIGE4.2-3B (UP TO 4 SLOTS)">NANBEIGE4.2-3B (DO 4 SLOTÓW)</text>
+              <text x="745" y="33" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#3a3247">GIT / BWRAP</text>
+              <text x="975" y="33" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#a21e44">INKLING 2 MINI</text>
+
+              <!-- Step 1: Env Probe -->
+              <rect x="18" y="72" width="132" height="122" rx="12" fill="#e6e2dc" stroke="#151220" stroke-width="2.5"/>
+              <rect x="28" y="82" width="44" height="19" rx="9" fill="#151220"/>
+              <text x="50" y="95" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700" fill="#ffd43b" data-en="STEP 1">KROK 1</text>
+              <text x="84" y="122" text-anchor="middle" font-size="14" font-weight="700" fill="#151220" data-en="Environment">Sprawdzenie</text>
+              <text x="84" y="142" text-anchor="middle" font-size="10.5" fill="#3a3247" data-en="probe">środowiska</text>
+              <text x="84" y="156" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#3a3247">bwrap + uv</text>
+              <text x="84" y="176" text-anchor="middle" font-size="9.5" fill="#665b73" data-en="read-only deps">pakiety read-only</text>
+
+              <line x1="150" y1="133" x2="168" y2="133" stroke="#151220" stroke-width="2.5" marker-end="url(#arr4)"/>
+
+              <!-- Step 2: DAG Planning -->
+              <rect x="171" y="72" width="132" height="122" rx="12" fill="#d7f3fc" stroke="#151220" stroke-width="2.5"/>
+              <rect x="181" y="82" width="44" height="19" rx="9" fill="#3e64b8"/>
+              <text x="203" y="95" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700" fill="#fffdf7" data-en="STEP 2">KROK 2</text>
+              <text x="237" y="122" text-anchor="middle" font-size="14" font-weight="700" fill="#151220" data-en="Task Plan">Plan zadań</text>
+              <text x="237" y="142" text-anchor="middle" font-size="10.5" fill="#3a3247" data-en="Ewa splits brief">Ewa dzieli brief</text>
+              <text x="237" y="156" text-anchor="middle" font-size="10.5" fill="#3a3247" data-en="into a DAG">na graf (DAG)</text>
+              <text x="237" y="176" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#3e64b8">owned_files</text>
+
+              <line x1="303" y1="133" x2="321" y2="133" stroke="#151220" stroke-width="2.5" marker-end="url(#arr4)"/>
+
+              <!-- Step 3: Parallel Worktrees -->
+              <rect x="324" y="60" width="166" height="146" rx="12" fill="#fff2be" stroke="#151220" stroke-width="2.5"/>
+              <rect x="334" y="70" width="44" height="19" rx="9" fill="#151220"/>
+              <text x="356" y="83" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700" fill="#ffd43b" data-en="STEP 3">KROK 3</text>
+              <text x="407" y="106" text-anchor="middle" font-size="14" font-weight="700" fill="#151220">Git Worktrees</text>
+              <rect x="338" y="116" width="66" height="24" rx="6" fill="#fffdf7" stroke="#151220" stroke-width="1.8"/>
+              <text x="371" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#151220">T1 (Pi)</text>
+              <rect x="410" y="116" width="66" height="24" rx="6" fill="#fffdf7" stroke="#151220" stroke-width="1.8"/>
+              <text x="443" y="132" text-anchor="middle" font-size="10" font-weight="700" fill="#151220">T2 (Pi)</text>
+              <rect x="338" y="146" width="66" height="24" rx="6" fill="#fffdf7" stroke="#151220" stroke-width="1.8"/>
+              <text x="371" y="162" text-anchor="middle" font-size="10" font-weight="700" fill="#151220">T3 (Pi)</text>
+              <rect x="410" y="146" width="66" height="24" rx="6" fill="#fffdf7" stroke="#151220" stroke-width="1.8"/>
+              <text x="443" y="162" text-anchor="middle" font-size="10" font-weight="700" fill="#151220">T4 (Pi)</text>
+              <text x="407" y="191" text-anchor="middle" font-size="9.5" font-weight="600" fill="#3a3247" data-en="seed + ancestor commits only">widzi tylko seed + przodków</text>
+
+              <line x1="490" y1="133" x2="508" y2="133" stroke="#151220" stroke-width="2.5" marker-end="url(#arr4)"/>
+
+              <!-- Step 4: Peer Review + Debate -->
+              <rect x="511" y="72" width="136" height="122" rx="12" fill="#eae5fb" stroke="#151220" stroke-width="2.5"/>
+              <rect x="521" y="82" width="44" height="19" rx="9" fill="#8c7be0"/>
+              <text x="543" y="95" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700" fill="#fffdf7" data-en="STEP 4">KROK 4</text>
+              <text x="579" y="120" text-anchor="middle" font-size="13.5" font-weight="700" fill="#151220">Peer Review</text>
+              <text x="579" y="137" text-anchor="middle" font-size="12" font-weight="700" fill="#151220" data-en="+ 2-turn debate">+ 2-tur. debata</text>
+              <rect x="526" y="150" width="106" height="22" rx="6" fill="#fffdf7" stroke="#151220" stroke-width="1.5"/>
+              <text x="579" y="165" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700" fill="#5e49b8" data-en="ADVISORY ONLY">TYLKO DORADCZE</text>
+
+              <line x1="647" y1="133" x2="665" y2="133" stroke="#151220" stroke-width="2.5" marker-end="url(#arr4)"/>
+
+              <!-- Step 5: Integration -->
+              <rect x="668" y="72" width="122" height="122" rx="12" fill="#f6e2cf" stroke="#151220" stroke-width="2.5"/>
+              <rect x="678" y="82" width="44" height="19" rx="9" fill="#c87a42"/>
+              <text x="700" y="95" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700" fill="#fffdf7" data-en="STEP 5">KROK 5</text>
+              <text x="729" y="122" text-anchor="middle" font-size="13.5" font-weight="700" fill="#151220" data-en="Integration">Integracja</text>
+              <text x="729" y="142" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.8" fill="#3a3247">merge --no-ff</text>
+              <text x="729" y="157" text-anchor="middle" font-size="10" fill="#3a3247" data-en="in candidate/">w candidate/</text>
+              <text x="729" y="176" text-anchor="middle" font-size="9.5" fill="#665b73" data-en="conflict → Ewa">konflikt → Ewa</text>
+
+              <line x1="790" y1="133" x2="808" y2="133" stroke="#151220" stroke-width="2.5" marker-end="url(#arr4)"/>
+
+              <!-- Step 6: Tests -->
+              <rect x="811" y="72" width="118" height="122" rx="12" fill="#d7f3fc" stroke="#151220" stroke-width="2.5"/>
+              <rect x="821" y="82" width="44" height="19" rx="9" fill="#151220"/>
+              <text x="843" y="95" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700" fill="#5cc4e6" data-en="STEP 6">KROK 6</text>
+              <text x="870" y="122" text-anchor="middle" font-size="13.5" font-weight="700" fill="#151220" data-en="Tests">Testy</text>
+              <text x="870" y="142" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#3a3247">--unshare-all</text>
+              <text x="870" y="157" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#3a3247">git archive</text>
+              <text x="870" y="176" text-anchor="middle" font-size="9.5" fill="#665b73">fail-closed</text>
+
+              <line x1="929" y1="133" x2="947" y2="133" stroke="#151220" stroke-width="2.5" marker-end="url(#arr4)"/>
+
+              <!-- Step 7: Final Review -->
+              <rect x="950" y="64" width="150" height="100" rx="12" fill="#fde0e1" stroke="#151220" stroke-width="2.5"/>
+              <rect x="960" y="73" width="44" height="19" rx="9" fill="#a21e44"/>
+              <text x="982" y="86" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700" fill="#fffdf7" data-en="STEP 7">KROK 7</text>
+              <text x="1025" y="110" text-anchor="middle" font-size="13.5" font-weight="700" fill="#151220">Final Review</text>
+              <text x="1025" y="127" text-anchor="middle" font-size="10.5" fill="#3a3247" data-en="Tomek: diffs + tests">Tomek: diffy + testy</text>
+              <text x="1025" y="141" text-anchor="middle" font-size="10.5" fill="#3a3247" data-en="+ debate notes">+ notatki z debaty</text>
+
+              <!-- Approved box -->
+              <line x1="1025" y1="164" x2="1025" y2="195" stroke="#151220" stroke-width="2.5" marker-end="url(#arr4)"/>
+              <rect x="956" y="198" width="138" height="44" rx="10" fill="#38c27a" stroke="#151220" stroke-width="2.5"/>
+              <text x="1025" y="218" text-anchor="middle" font-size="12.5" font-weight="700" fill="#151220">APPROVED</text>
+              <text x="1025" y="233" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#151220">commit + report.json</text>
+
+              <!-- Rework loop -->
+              <path d="M 950 144 L 938 144 L 938 278 L 407 278 L 407 210" fill="none" stroke="#e34a4f" stroke-width="3" stroke-dasharray="8 5" marker-end="url(#arr4red)"/>
+              <rect x="525" y="261" width="335" height="34" rx="10" fill="#fde0e1" stroke="#e34a4f" stroke-width="2.2"/>
+              <text x="692" y="276" text-anchor="middle" font-size="11.5" font-weight="700" fill="#86292e" data-en="SELECTIVE REWORK (max 3 rounds / 6 in eval)">SELEKTYWNY REWORK (max 3 rundy / 6 w eval)</text>
+              <text x="692" y="289" text-anchor="middle" font-size="9.8" fill="#3a3247" data-en="re-runs ONLY flagged tasks + their DAG dependents">wracają TYLKO wskazane zadania + ich potomkowie w DAG</text>
+
+              <!-- Note under step 3/4 -->
+              <rect x="18" y="258" width="320" height="40" rx="9" fill="#fffdf7" stroke="#c9ab78" stroke-width="1.5"/>
+              <text x="30" y="275" font-size="10" font-weight="700" fill="#151220" data-en="Live escalation:">Eskalacja w locie:</text>
+              <text x="128" y="275" font-size="10" fill="#3a3247" data-en="worker fail → Ewa picks">błąd workera → Ewa wybiera</text>
+              <text x="30" y="290" font-family="JetBrains Mono, monospace" font-size="9.8" fill="#3e64b8">clarify / reassign / abort</text>
+              <text x="205" y="290" font-size="10" fill="#3a3247" data-en="(max 1× per task)">(max 1× na zadanie)</text>
+            </svg>
+          </div>
+          <div class="grid-3" style="grid-template-columns: 1fr 1fr 1.15fr; align-items: stretch;">
+            <div class="card warm">
+              <h3><span class="lang-pl">Izolacja Git worktree</span><span class="lang-en">Git Worktree Isolation</span></h3>
+              <p><span class="lang-pl">Równolegli workerzy nie nadpisują sobie nawzajem kodu. Każda runda buduje świeży <code>candidate/</code> i łączy commity w kolejności topologicznej.</span><span class="lang-en">Parallel workers never overwrite each other. Each round rebuilds a clean <code>candidate/</code> and merges commits in topological order.</span></p>
+            </div>
+            <div class="card aqua">
+              <h3><span class="lang-pl">Narzędzia Pi + biurowy czat</span><span class="lang-en">Pi Tools + Office Chat</span></h3>
+              <p><span class="lang-pl">Lokalny serwer HTTP (<code>house/office.py</code>) wystawia <code>send_message</code> i <code>read_messages</code>. Wolny kolega potrafi sam odpowiedzieć na pytanie.</span><span class="lang-en">A local HTTP server (<code>house/office.py</code>) exposes <code>send_message</code> and <code>read_messages</code>. Idle teammates auto-reply to questions.</span></p>
+            </div>
+            <div class="card gold" style="display:flex; gap:10px; align-items:center;">
+              <img class="px" src="assets/kanban-sprint.png" alt="Kanban board" style="height:64px; width:auto; flex:0 0 auto;" />
+              <div>
+                <h3><span class="lang-pl">Checkpointy <code>commit-tree</code></span><span class="lang-en"><code>commit-tree</code> Checkpoints</span></h3>
+                <p><span class="lang-pl">Przerwane lub wygasłe próby zapisują postęp w <code>refs/worktree/house-checkpoint</code> bez psucia HEAD — gotowe do wznowienia.</span><span class="lang-en">Aborted or timed-out attempts save progress to <code>refs/worktree/house-checkpoint</code> without advancing HEAD — ready to resume.</span></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 5: LOKALNE LLM-Y ══════════════════ -->
+      <section class="slide" data-section="Lokalne LLM-y" data-section-en="Local LLMs"
+               data-title="Dwa modele na jednym GPU i eksperymenty doboru LLM"
+               data-title-en="Two Models on One GPU &amp; Model Selection"
+               data-note="Największa niespodzianka inżynierska: ludzie myślą, że przełączanie modeli na jednym GPU jest koszmarnie wolne — u nas 3 swapy trwają łącznie 5–10 s! Za to LFM2.5 mimo 2× wyższej prędkości przegrał jakością kodowania."
+               data-note-en="Biggest engineering surprise: people expect swapping models on one GPU to be painfully slow — 3 swaps take just 5–10 s total! Meanwhile LFM2.5 lost on coding quality despite running 2× faster.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker"><span class="lang-pl">Warstwa modeli · 1 × RTX 3090 (24 GB VRAM)</span><span class="lang-en">Model Layer · 1 × RTX 3090 (24 GB VRAM)</span></div>
+            <h2><span class="lang-pl">Dwa modele na jednym GPU i eksperymenty doboru LLM</span><span class="lang-en">Two Models on One GPU &amp; Model Selection</span></h2>
+          </div>
+          <p class="head-sub"><code>house/servers.py</code> · <code>docs/model-experiments.md</code></p>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 flex-1" style="grid-template-columns: 1.02fr 1.12fr; align-items: stretch;">
+            <!-- Left: Single GPU swap -->
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div class="card flex-1" style="display:flex; flex-direction:column; justify-content:space-between;">
+                <div>
+                  <h3><span class="lang-pl">Wymiana modeli zamiast upychania w VRAM</span><span class="lang-en">Swapping Models Instead of Cramming VRAM</span></h3>
+                  <p><span class="lang-pl"><code>ServerManager</code> trzyma naraz tylko jeden proces <code>llama-server</code> i czysto przełącza fazy na pętli <strong>Inkling → Nanbeige → Inkling</strong>.</span><span class="lang-en"><code>ServerManager</code> keeps one <code>llama-server</code> live at a time and cleanly swaps phases across <strong>Inkling → Nanbeige → Inkling</strong>.</span></p>
+                </div>
+                <div class="swap-stage">
+                  <div class="swap-box" style="background: var(--lavender-soft);">
+                    <img class="px" src="assets/gpu-inkling.png" alt="GPU rack — Inkling mode" />
+                    <strong>Inkling 2 Mini + DSpark</strong>
+                    <span>UD-Q4_K_XL · ~19.5 GiB</span>
+                    <span>Plan · Review · Conflict</span>
+                  </div>
+                  <div class="swap-arrow">
+                    <span style="font-size:1.4rem;">⇄</span>
+                    <span class="pill gold">5.1–10.3 s</span>
+                    <span><span class="lang-pl">3 swapy / run</span><span class="lang-en">3 swaps / run</span></span>
+                  </div>
+                  <div class="swap-box" style="background: var(--gold-soft);">
+                    <img class="px" src="assets/gpu-workers.png" alt="GPU rack — 4 workers mode" />
+                    <strong>Nanbeige4.2-3B × 4</strong>
+                    <span>Q4_K_M · ~15.9 GiB (q4_0)</span>
+                    <span>Coding · Peer Review</span>
+                  </div>
+                </div>
+                <div style="margin-top:6px; font-size:0.74rem; color:var(--ink-soft);">
+                  <span class="lang-pl"><strong>Niespodzianka:</strong> narzut przełączania modeli to zaledwie <strong>~1–3% czasu</strong> całego przebiegu — dominuje kodowanie i rework.</span>
+                  <span class="lang-en"><strong>Surprise:</strong> model-swap overhead is only <strong>~1–3%</strong> of total wall time — coding and rework dominate.</span>
+                </div>
+              </div>
+              <div class="card warm">
+                <h3><span class="lang-pl">Dlaczego dwa różne modele?</span><span class="lang-en">Why Two Different Models?</span></h3>
+                <p><span class="lang-pl"><strong>Inkling 2 Mini + DSpark</strong> lepiej planuje i recenzuje (~19,5 GiB VRAM), a <strong>Nanbeige4.2-3B × 4</strong> mieści 4 równoległe sloty kodowania (~15,9 GiB). Na jednej karcie 24 GB nie zmieścilibyśmy obu naraz — szybka wymiana procesów daje obie przewagi bez kompromisów.</span><span class="lang-en"><strong>Inkling 2 Mini + DSpark</strong> plans and reviews better (~19.5 GiB VRAM), while <strong>Nanbeige4.2-3B × 4</strong> fits 4 parallel coding slots (~15.9 GiB). Both won’t fit on 24 GB at once — fast process swapping gives us both strengths.</span></p>
+              </div>
+            </div>
+
+            <!-- Right: Model comparison bars -->
+            <div class="card flex-1" style="display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <h3><span class="lang-pl">Porównanie przetestowanych modeli</span><span class="lang-en">Evaluated Models Comparison</span></h3>
+                <p><span class="lang-pl">Szybkość dekodowania (krótki prompt, RTX 3090) oraz wyniki w testach jakościowych:</span><span class="lang-en">Decode speed (short prompt, RTX 3090) and quality fixture scores:</span></p>
+                <ul class="bar-list" style="margin-top:10px;">
+                  <li class="bar-row">
+                    <div class="bar-label">
+                      <span>Inkling 2 Mini + DSpark <small><span class="lang-pl">PM / Reviewer · 93,9% draft acc.</span><span class="lang-en">PM / Reviewer · 93.9% draft acc.</span></small></span>
+                      <span class="pill mint"><span class="lang-pl">WYBRANY PM</span><span class="lang-en">SELECTED PM</span></span>
+                    </div>
+                    <div class="bar-track"><div class="bar-fill lavender" style="width:28%;"></div></div>
+                    <span class="bar-val">~83 tok/s</span>
+                  </li>
+                  <li class="bar-row">
+                    <div class="bar-label">
+                      <span>Qwen3.8-27B <small><span class="lang-pl">poprzedni baseline (2/2 Pi fixtures)</span><span class="lang-en">previous baseline (2/2 Pi fixtures)</span></small></span>
+                      <span class="pill"><span class="lang-pl">2,2× wolniejszy</span><span class="lang-en">2.2× slower</span></span>
+                    </div>
+                    <div class="bar-track"><div class="bar-fill muted" style="width:13%;"></div></div>
+                    <span class="bar-val">~38 tok/s</span>
+                  </li>
+                  <li class="bar-row">
+                    <div class="bar-label">
+                      <span>Nanbeige4.2-3B (Q4_K_M) <small>coding fixture: <strong>5 / 8</strong></small></span>
+                      <span class="pill mint"><span class="lang-pl">WYBRANY WORKER</span><span class="lang-en">SELECTED WORKER</span></span>
+                    </div>
+                    <div class="bar-track"><div class="bar-fill" style="width:44%;"></div></div>
+                    <span class="bar-val">~129 tok/s</span>
+                  </li>
+                  <li class="bar-row">
+                    <div class="bar-label">
+                      <span>LFM2.5-2.6B (Q4_K_M) <small><span class="lang-pl">coding: <strong>4 / 8</strong> · 3× mniej VRAM</span><span class="lang-en">coding: <strong>4 / 8</strong> · 3× less VRAM</span></small></span>
+                      <span class="pill crimson"><span class="lang-pl">ODRZUCONY</span><span class="lang-en">REJECTED</span></span>
+                    </div>
+                    <div class="bar-track"><div class="bar-fill crimson" style="width:92%;"></div></div>
+                    <span class="bar-val">~271 tok/s</span>
+                  </li>
+                  <li class="bar-row">
+                    <div class="bar-label">
+                      <span>LFM2.5-2.6B (QAD-Q4_0) <small><span class="lang-pl">coding: <strong>2 / 8</strong> (błędne tool calle)</span><span class="lang-en">coding: <strong>2 / 8</strong> (spurious tool calls)</span></small></span>
+                      <span class="pill crimson"><span class="lang-pl">ODRZUCONY</span><span class="lang-en">REJECTED</span></span>
+                    </div>
+                    <div class="bar-track"><div class="bar-fill crimson" style="width:100%;"></div></div>
+                    <span class="bar-val">~295 tok/s</span>
+                  </li>
+                </ul>
+              </div>
+              <div class="card gold" style="margin-top:8px; padding:8px 11px;">
+                <p style="font-size:0.78rem;"><span class="lang-pl"><strong>Wniosek „Szybkość ≠ jakość”:</strong> LFM2.5 był ponad <strong>2× szybszy</strong>, ale generował puste odpowiedzi lub błędne wywołania narzędzi. W produkcji Inkling ma osobny limit myślenia <code>reasoning_budget = 1536</code> przy <code>max_tokens = 8192</code>, żeby nie uciąć odpowiedzi JSON w trakcie rozumowania.</span><span class="lang-en"><strong>Takeaway “Speed ≠ quality”:</strong> LFM2.5 ran <strong>&gt;2× faster</strong>, yet produced empty answers or broken tool calls. In production, Inkling caps thinking separately at <code>reasoning_budget = 1536</code> inside <code>max_tokens = 8192</code> so JSON output is never truncated.</span></p>
+              </div>
+              <p style="font-size:0.68rem; color:var(--ink-muted); margin-top:4px;"><span class="lang-pl">W repo są też historyczne eksperymenty: <code>Basal 2.0 Mini</code> (model decyzyjny Q8_0, ECE w llama.cpp nie przeszło progu 0,05 dla <em>choice</em>) oraz <code>MiniCPM5-2B</code>.</span><span class="lang-en">Legacy experiments also kept in repo: <code>Basal 2.0 Mini</code> (Q8_0 decision model; llama.cpp <em>choice</em> ECE exceeded 0.05) and <code>MiniCPM5-2B</code>.</span></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 6: BEZPIECZEŃSTWO ═════════════════ -->
+      <section class="slide" data-section="Bezpieczeństwo" data-section-en="Safety"
+               data-title="Sandbox, izolacja i kontrola pętli"
+               data-title-en="Sandbox, Isolation &amp; Loop Control"
+               data-note="Wyjaśnij 3 warstwy izolacji: granice worktree (owned_files), sandbox bubblewrap (brak sieci, zamaskowany .git) oraz strażnik pętli. Podkreśl rozdział środowiska kodowania od niezależnej oceny heldout.py."
+               data-note-en="Walk through the 3 isolation layers: worktree boundaries (owned_files), fail-closed Bubblewrap sandbox (no network, masked .git), and the loop guard. Highlight separating coding from independent heldout.py grading.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker"><span class="lang-pl">Izolacja · harness/pi/lib/ + house/python_checks.py</span><span class="lang-en">Isolation · harness/pi/lib/ + house/python_checks.py</span></div>
+            <h2><span class="lang-pl">Bezpieczeństwo, sandbox i izolacja</span><span class="lang-en">Safety, Sandbox &amp; Isolation</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">Fail-closed <code>bubblewrap</code> + granice worktree + strażnik pętli</span><span class="lang-en">Fail-closed <code>bubblewrap</code> + worktree bounds + loop guard</span></p>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 flex-1" style="grid-template-columns: 1.15fr 0.95fr; align-items: stretch;">
+            <!-- Concentric layers SVG -->
+            <div class="svg-box">
+              <svg viewBox="0 0 560 350" role="img" aria-label="Three concentric isolation layers">
+                <!-- Outer: Layer 3 Loop Guard -->
+                <rect x="14" y="12" width="532" height="326" rx="22" fill="#fff2be" stroke="#151220" stroke-width="2.5"/>
+                <text x="34" y="39" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#151220" data-en="LAYER 3 · LOOP GUARD + CHECKPOINT RECOVERY">WARSTWA 3 · LOOP GUARD + CHECKPOINT RECOVERY</text>
+                <text x="34" y="57" font-size="11.5" fill="#3a3247" data-en="Repeated errors (redirect@3 / abort@6) · No edits (14 turns) · Loop (4×)">Powtarzane błędy (redirect@3 / abort@6) · Brak edycji (14 tur) · Wykrycie pętli (4×)</text>
+                <text x="34" y="73" font-size="11" fill="#3a3247" data-en="In benchmark mode: redirect-to-review instead of looping on scratch scripts">W trybie benchmarków: redirect-to-review zamiast blokowania na skryptach testowych</text>
+
+                <!-- Middle: Layer 2 bwrap -->
+                <rect x="44" y="92" width="472" height="222" rx="18" fill="#d7f3fc" stroke="#151220" stroke-width="2.5"/>
+                <text x="64" y="119" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#151220" data-en="LAYER 2 · BUBBLEWRAP (FAIL-CLOSED)">WARSTWA 2 · BUBBLEWRAP (FAIL-CLOSED)</text>
+                <text x="64" y="137" font-size="11.5" fill="#3a3247" data-en="Worker: --die-with-parent --unshare-net · private /tmp · masked .git">Worker: --die-with-parent --unshare-net · prywatny /tmp · zamaskowany .git</text>
+                <text x="64" y="153" font-size="11" fill="#3a3247" data-en="noTools: 'builtin' — worktree file ops + optional bwrap shell only">noTools: 'builtin' — tylko operacje w worktree + opcjonalny bwrap</text>
+
+                <!-- Inner: Layer 1 Worktree -->
+                <rect x="78" y="172" width="404" height="120" rx="14" fill="#d6f6e4" stroke="#151220" stroke-width="2.5"/>
+                <text x="98" y="198" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#124b32" data-en="LAYER 1 · WORKTREE BOUNDARIES">WARSTWA 1 · GRANICE WORKTREE</text>
+                <text x="98" y="218" font-size="11.5" fill="#151220" data-en="• Blocks path traversal &amp; .git access">• Ochrona przed ucieczką ścieżki i .git</text>
+                <text x="98" y="236" font-size="11.5" fill="#151220" data-en="• Blocks symlinks / hardlinks (lstat + O_NOFOLLOW)">• Blokada symlinków / hardlinków (lstat + O_NOFOLLOW)</text>
+                <text x="98" y="254" font-size="11.5" fill="#151220" data-en="• Enforces owned_files strictly before write">• Twarde pilnowanie listy owned_files przed zapisem</text>
+                <rect x="98" y="264" width="364" height="20" rx="5" fill="#151220"/>
+                <text x="280" y="278" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700" fill="#ffd43b" data-en="Reviewer tests: bwrap --unshare-all --clearenv + git archive">Testy reviewera: bwrap --unshare-all --clearenv + git archive</text>
+              </svg>
+            </div>
+            <!-- Right: Isolation & grading separation -->
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div class="card aqua flex-1" style="display:flex; flex-direction:column; justify-content:center; gap:6px;">
+                <h3><span class="lang-pl">🔒 Po co aż 3 warstwy izolacji?</span><span class="lang-en">🔒 Why Three Isolation Layers?</span></h3>
+                <ul>
+                  <li><span class="lang-pl"><strong>Ochrona przed nadpisaniem cudzego kodu:</strong> twarda kontrola <code>owned_files</code> i blokada symlinków uniemożliwiają równoległym workerom psucie cudzych plików.</span><span class="lang-en"><strong>Prevent overwriting teammates’ code:</strong> strict <code>owned_files</code> checks and symlink blocking keep parallel workers inside their lanes.</span></li>
+                  <li><span class="lang-pl"><strong>Powtarzalne, odizolowane środowisko:</strong> <code>bwrap --unshare-net</code> i zamaskowany <code>.git</code> chronią repozytorium i hosta; zależności z <code>requirements.txt</code> instaluje wyłącznie host przez <code>uv</code> w katalogu read-only (<code>setup_dependencies</code>).</span><span class="lang-en"><strong>Reproducible sandboxed runtime:</strong> <code>bwrap --unshare-net</code> and a masked <code>.git</code> protect the host and repo; only the host installs <code>requirements.txt</code> via <code>uv</code> into a read-only cache (<code>setup_dependencies</code>).</span></li>
+                  <li><span class="lang-pl"><strong>Zabezpieczenie przed pętlami:</strong> strażnik wykrywa powtarzające się błędy i przestoje, zapisując postęp w checkpoincie zamiast blokować GPU.</span><span class="lang-en"><strong>Runaway loop protection:</strong> the guard catches repeated errors and stalls, checkpointing progress instead of burning GPU time.</span></li>
+                </ul>
+              </div>
+              <div class="card mint">
+                <h3><span class="lang-pl">🧪 Rozdział kodowania od oceny</span><span class="lang-en">🧪 Separating Coding from Grading</span></h3>
+                <p><span class="lang-pl">W benchmarkach workerzy nie mają powłoki, testy reviewera lecą w <code>bwrap --unshare-all --clearenv</code> na czystym <code>git archive</code>, a zewnętrzny grader (<code>eval/grade.py</code>) uruchamia ukryte testy <code>heldout.py</code> dopiero po zakończeniu pracy zespołu.</span><span class="lang-en">In benchmarks, workers have no shell, reviewer tests run under <code>bwrap --unshare-all --clearenv</code> on a clean <code>git archive</code>, and the external grader (<code>eval/grade.py</code>) runs hidden <code>heldout.py</code> tests only after the team exits.</span></p>
+              </div>
+            </div>
+          </div>
+          <div class="takeaway">
+            <span>🛡️</span>
+            <span><span class="lang-pl">Brak <code>bwrap</code> przerywa uruchomienie w trybie <em>fail-closed</em> (chyba że świadomie przekażesz <code>--no-worker-exec</code>). Niezależna ocena <code>heldout.py</code> uruchamia się dopiero po zamknięciu zespołu.</span><span class="lang-en">Missing <code>bwrap</code> aborts execution <em>fail-closed</em> (unless <code>--no-worker-exec</code> is passed). Independent <code>heldout.py</code> grading runs strictly after shutdown.</span></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 7: PAMIĘĆ ═════════════════════════ -->
+      <section class="slide" data-section="Pamięć" data-section-en="Memory"
+               data-title="Pamięć międzyprojektowa: kaczki pamiętają, komu ufać"
+               data-title-en="Cross-Run Memory: Ducks Learn Who to Trust"
+               data-note="Pamięć jest zbudowana jako event-sourced NDJSON z polem audience — agent pamięta wyłącznie to, w czym sam uczestniczył. Zacytuj Ewę i Marka, a potem uczciwie wspomnij o wycieku pamięci między uruchomieniami i braku formalnej ablacji ON vs OFF."
+               data-note-en="Memory is an event-sourced NDJSON journal with an explicit audience boundary — agents remember only what they observed. Quote Ewa and Marek, then candidly note cross-run memory bleed and the lack of an ON/OFF ablation yet.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker">Opt-in --memory · house/memory/</div>
+            <h2><span class="lang-pl">Pamięć międzyprojektowa: kaczki pamiętają, komu ufać</span><span class="lang-en">Cross-Run Memory: Ducks Learn Who to Trust</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">Dziennik <code>memory.jsonl</code> (event-sourced) + 2 osie relacji</span><span class="lang-en">Event-sourced <code>memory.jsonl</code> + 2 relationship axes</span></p>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 flex-1" style="grid-template-columns: 1.05fr 1.15fr; align-items: stretch;">
+            <!-- Left: Architecture diagram + 2 axes -->
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div class="svg-box flex-1">
+                <svg viewBox="0 0 500 218" role="img" aria-label="Event-sourced memory architecture">
+                  <defs>
+                    <marker id="arr7" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#151220"/>
+                    </marker>
+                  </defs>
+                  <rect x="14" y="18" width="142" height="62" rx="10" fill="#d7f3fc" stroke="#151220" stroke-width="2.2"/>
+                  <text x="85" y="42" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#151220">event</text>
+                  <text x="85" y="59" text-anchor="middle" font-size="10.5" fill="#3a3247" data-en="audience field">pole audience</text>
+                  <text x="85" y="72" text-anchor="middle" font-size="9.5" fill="#665b73" data-en="(visibility boundary)">(kto może to widzieć)</text>
+
+                  <line x1="156" y1="49" x2="178" y2="49" stroke="#151220" stroke-width="2.2" marker-end="url(#arr7)"/>
+
+                  <rect x="181" y="18" width="136" height="62" rx="10" fill="#eae5fb" stroke="#151220" stroke-width="2.2"/>
+                  <text x="249" y="42" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#151220">observation</text>
+                  <text x="249" y="59" text-anchor="middle" font-size="10.5" fill="#3a3247" data-en="only agent's own">tylko własne</text>
+                  <text x="249" y="72" text-anchor="middle" font-size="9.5" fill="#665b73" data-en="seen events">obserwacje agenta</text>
+
+                  <line x1="317" y1="49" x2="339" y2="49" stroke="#151220" stroke-width="2.2" marker-end="url(#arr7)"/>
+
+                  <rect x="342" y="18" width="144" height="62" rx="10" fill="#fff2be" stroke="#151220" stroke-width="2.2"/>
+                  <text x="414" y="42" text-anchor="middle" font-size="11" font-weight="700" fill="#151220" data-en="Post-run reflection">Refleksja po runie</text>
+                  <text x="414" y="59" text-anchor="middle" font-size="10" fill="#3a3247" data-en="LLM or deterministic">LLM lub fallback</text>
+                  <text x="414" y="72" text-anchor="middle" font-size="9.5" fill="#665b73" data-en="fallback">deterministyczny</text>
+
+                  <line x1="414" y1="80" x2="414" y2="112" stroke="#151220" stroke-width="2.2" marker-end="url(#arr7)"/>
+
+                  <rect x="148" y="115" width="338" height="82" rx="12" fill="#d6f6e4" stroke="#151220" stroke-width="2.2"/>
+                  <text x="317" y="138" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#124b32" data-en="memory_update (max 300 chars)">memory_update (max 300 znaków)</text>
+                  <text x="317" y="158" text-anchor="middle" font-size="10.5" fill="#151220" data-en="recollection → pattern (≥ 2 evidence items)">recollection → awans na pattern (≥ 2 dowody)</text>
+                  <text x="317" y="177" text-anchor="middle" font-size="10" fill="#3a3247" data-en="Score deltas: technical Δ ∈ {-1,0,+1} · comfort Δ ∈ {-1,0,+1}">Delta relacji: technical Δ ∈ {-1,0,+1} · comfort Δ ∈ {-1,0,+1}</text>
+
+                  <rect x="14" y="115" width="118" height="82" rx="10" fill="#f1e7d1" stroke="#151220" stroke-width="2"/>
+                  <text x="73" y="142" text-anchor="middle" font-size="11" font-weight="700" fill="#151220">Retrieval</text>
+                  <text x="73" y="159" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#3a3247" data-en="≤ 1800 chars">≤ 1800 zn.</text>
+                  <text x="73" y="176" text-anchor="middle" font-size="9.5" fill="#665b73" data-en="into next run">do kolejnego runu</text>
+
+                  <line x1="148" y1="156" x2="134" y2="156" stroke="#151220" stroke-width="2.2" marker-end="url(#arr7)"/>
+                </svg>
+              </div>
+              <div class="card warm">
+                <h3><span class="lang-pl">Dwie osie relacji w zakresie <code>[-5, +5]</code></span><span class="lang-en">Two Relationship Axes in <code>[-5, +5]</code></span></h3>
+                <p style="margin-bottom:6px;"><span class="lang-pl">Dla każdej pary <code>(obserwator → kolega)</code> system śledzi <strong>technical_score</strong> (kompetencja) i <strong>comfort_score</strong> (komfort współpracy):</span><span class="lang-en">For each directed pair <code>(observer → coworker)</code>, the journal tracks <strong>technical_score</strong> and <strong>comfort_score</strong>:</span></p>
+                <div class="badge-row">
+                  <span class="pill crimson"><span class="lang-pl">Żaneta → Michał: -1 / -1 (stall 14 tur)</span><span class="lang-en">Żaneta → Michał: -1 / -1 (14-turn stall)</span></span>
+                  <span class="pill crimson"><span class="lang-pl">Tomek → Ewa: -1 / -1 (pattern porażek)</span><span class="lang-en">Tomek → Ewa: -1 / -1 (failure pattern)</span></span>
+                  <span class="pill aqua"><span class="lang-pl">Suwak #ID w Duck Studio</span><span class="lang-en">#ID slider in Duck Studio</span></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Verbatim quotes from memory logs -->
+            <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+              <div class="quote-card" style="--accent: var(--acc-marek); flex:1;">
+                <img class="px" src="assets/marek.png" alt="Marek Marucha" />
+                <div>
+                  <div class="quote-meta">MAREK · runs/eval-v2-memory.jsonl</div>
+                  <blockquote>„Both peer reviews were flagged with malformed JSON / finish_reason='length' — <strong>the review loop was broken, not the code.</strong>”</blockquote>
+                </div>
+              </div>
+              <div class="quote-card" style="--accent: var(--acc-zaneta); flex:1;">
+                <img class="px" src="assets/zaneta.png" alt="Żaneta Żaba" />
+                <div>
+                  <div class="quote-meta">ŻANETA · runs/live-smoke-memory.jsonl</div>
+                  <blockquote>„an infrastructure/tooling failure, not a code defect. The review did not complete.” <span style="color:var(--ink-muted);"><span class="lang-pl">(odróżniła HTTP 400 serwera od błędu w kodzie!)</span><span class="lang-en">(separated a server HTTP 400 from a code bug!)</span></span></blockquote>
+                </div>
+              </div>
+              <div class="quote-card" style="--accent: var(--acc-ewa); flex:1;">
+                <img class="px" src="assets/ewa.png" alt="Ewa Borsuk" />
+                <div>
+                  <div class="quote-meta">EWA · runs/memory.jsonl <span class="lang-pl">(po runie cottage-booking-after-fix)</span><span class="lang-en">(after cottage-booking-after-fix)</span></div>
+                  <blockquote>„zaneta-zaba sent a completion handoff for T1 claiming all deliverables were verified, despite the task having stalled after 14 turns — <strong>a contradiction between reported completion and actual stall.</strong>”</blockquote>
+                </div>
+              </div>
+              <div class="card crimson" style="padding:8px 11px; flex:0 0 auto;">
+                <p style="font-size:0.77rem;"><span class="lang-pl"><strong>Uczciwa uwaga:</strong> zaobserwowaliśmy też <strong>wyciek pamięci między runami</strong> — w tym samym <code>after-fix</code> Ewa wspomniała w wiadomości nazwisko z poprzedniego projektu (Michał zamiast Marek). Statystyczna ablacja pamięć ON vs OFF pozostaje do zrobienia.</span><span class="lang-en"><strong>Honest caveat:</strong> we also saw <strong>cross-run memory bleed</strong> — in <code>after-fix</code>, Ewa cited an assignee from the previous run (Michał instead of Marek). Controlled ON vs OFF memory ablation is still future work.</span></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 8: HISTORIA #1 ════════════════════ -->
+      <section class="slide" data-section="Historie · 1/3" data-section-en="Stories · 1/3"
+               data-title="„Obiecuję, że poprawię!” — pułapka sykofancji"
+               data-title-en="“I’ll Fix It!” — The Sycophancy Trap"
+               data-note="To historia z oficjalnego /demo (warehouse-4) — serce prezentacji! Przeczytaj na głos dymki Żanety i Michała: „I'll broaden…” → natychmiastowy approved: true! Potem podkreśl, że Tomek patrzy na realny plik, nie na obietnice na czacie."
+               data-note-en="This is the official /demo run (warehouse-4) — the heart of the talk! Read Żaneta and Michał aloud: 'I'll broaden...' → instant approved: true with zero edits! Then show Tomek checking the actual files.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker"><span class="lang-pl">Prawdziwe logi · web/public/demo.json (warehouse-4)</span><span class="lang-en">Recorded Run · web/public/demo.json (warehouse-4)</span></div>
+            <h2><span class="lang-pl">Historia #1: „Obiecuję, że poprawię!” — pułapka sykofancji</span><span class="lang-en">Story #1: “I’ll Fix It!” — The Sycophancy Trap</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">6m 19s · 2 rundy · 419 757 tokenów · 1 × RTX 3090</span><span class="lang-en">6m 19s · 2 rounds · 419,757 tokens · 1 × RTX 3090</span></p>
+        </div>
+        <div class="slide-body">
+          <div class="chat-flow">
+            <div class="chat-step s1">
+              <div class="chat-avatar">
+                <img class="px" src="assets/zaneta.png" alt="Żaneta Żaba"/>
+                <span class="step-num"><span class="lang-pl">KROK 1</span><span class="lang-en">STEP 1</span></span>
+              </div>
+              <div>
+                <h3><span class="lang-pl">Żaneta trafnie wyłapuje buga u Michała</span><span class="lang-en">Żaneta catches a real bug in Michał’s code</span></h3>
+                <blockquote>„The current code only catches <code>FileNotFoundError</code> when opening the file. Other read errors (e.g. <code>PermissionError</code>, generic <code>OSError</code>...) would propagate uncaught.”</blockquote>
+                <span class="pill mint">Peer Review → cli-wiring</span>
+              </div>
+            </div>
+
+            <div class="chat-step s2">
+              <div class="chat-avatar">
+                <img class="px" src="assets/michal.png" alt="Michał Taczka"/>
+                <span class="step-num"><span class="lang-pl">KROK 2</span><span class="lang-en">STEP 2</span></span>
+              </div>
+              <div>
+                <h3><span class="lang-pl">Michał odpowiada — ZERO edycji plików!</span><span class="lang-en">Michał replies — ZERO file edits!</span></h3>
+                <blockquote>„You're right—this is a real gap... <strong>I'll broaden</strong> the exception handling to catch the parent class <code>OSError</code>...”</blockquote>
+                <span class="pill crimson"><span class="lang-pl">Czas przyszły · plik niezmieniony!</span><span class="lang-en">Future tense · file untouched!</span></span>
+              </div>
+            </div>
+
+            <div class="chat-step s3">
+              <div class="chat-avatar">
+                <img class="px" src="assets/zaneta.png" alt="Żaneta Żaba"/>
+                <span class="step-num"><span class="lang-pl">KROK 3</span><span class="lang-en">STEP 3</span></span>
+              </div>
+              <div>
+                <h3><span class="lang-pl">Żaneta klika <code>"approved": true</code></span><span class="lang-en">Żaneta sets <code>"approved": true</code></span></h3>
+                <blockquote>„The author resolved the concern. Catching the parent <code>OSError</code> class covers all file-not-found and read-error scenarios...”</blockquote>
+                <p style="font-size:0.74rem; color:var(--ink-soft);"><span class="lang-pl">Równolegle <strong>Michał klepie <code>damage.py</code> Jana</strong> (twierdzi, że kod sumuje po <code>(sku, reason)</code> — choć pętla go nadpisuje!).</span><span class="lang-en">Meanwhile <strong>Michał rubber-stamps Jan’s <code>damage.py</code></strong> (claiming it sums per <code>(sku, reason)</code> — even though the loop overwrites it!).</span></p>
+              </div>
+            </div>
+
+            <div class="chat-step s4">
+              <div class="chat-avatar">
+                <img class="px" src="assets/tomek.png" alt="Tomek Wróbel"/>
+                <span class="step-num"><span class="lang-pl">KROK 4</span><span class="lang-en">STEP 4</span></span>
+              </div>
+              <div>
+                <h3><span class="lang-pl">Wchodzi Tomek (Final Reviewer) — REJECT!</span><span class="lang-en">Tomek steps in (Final Reviewer) — REJECT!</span></h3>
+                <p style="font-size:0.74rem; margin-bottom:2px;"><span class="lang-pl">Patrzy na realny kod + testy i łapie <strong>wszystkie 3 bugi</strong>:</span><span class="lang-en">Reads actual code + test results and catches <strong>all 3 bugs</strong>:</span></p>
+                <ul>
+                  <li><span class="lang-pl"><strong>Importy względne</strong> (<code>from .receipts</code>) → <code>ImportError</code> przy starcie CLI.</span><span class="lang-en"><strong>Relative imports</strong> (<code>from .receipts</code>) → <code>ImportError</code> on CLI start.</span></li>
+                  <li><span class="lang-pl"><strong>Utrata danych w <code>damage.py</code>:</strong> <code>wet=3, crushed=1</code> → zostaje tylko <code style="white-space:nowrap;">{'crushed': 1}</code>!</span><span class="lang-en"><strong>Data loss in <code>damage.py</code>:</strong> <code>wet=3, crushed=1</code> → only <code style="white-space:nowrap;">{'crushed': 1}</code> survives!</span></li>
+                  <li><span class="lang-pl"><strong>Nadal brak <code>OSError</code></strong> w <code>warehouse_report.py</code>!</span><span class="lang-en"><strong>Still missing <code>OSError</code></strong> in <code>warehouse_report.py</code>!</span></li>
+                </ul>
+                <div style="margin-top:5px;"><span class="pill mint"><span class="lang-pl">Runda 2: obaj naprawiają → APPROVED (378,9 s)</span><span class="lang-en">Round 2: both fix it → APPROVED (378.9 s)</span></span></div>
+              </div>
+            </div>
+          </div>
+          <div class="takeaway">
+            <span>🎭</span>
+            <span><span class="lang-pl"><strong>Kluczowa lekcja multi-agent:</strong> zgoda w rozmowie ≠ zmiana w artefakcie. Dlatego w Duck Studio peer review jest <strong>wyłącznie doradcze</strong>, a decyduje niezależny reviewer z testami.</span><span class="lang-en"><strong>Key multi-agent lesson:</strong> chat agreement ≠ code change. That is why peer review in Duck Studio is <strong>advisory only</strong>, gated by an independent reviewer with tests.</span></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 9: HISTORIA #2 ════════════════════ -->
+      <section class="slide" data-section="Historie · 2/3" data-section-en="Stories · 2/3"
+               data-title="Bunt przeciw klatce i oślepiony reviewer"
+               data-title-en="Fighting the Sandbox &amp; The Blinded Reviewer"
+               data-note="Ten slajd pokazuje, jak realne porażki modeli 3B bezpośrednio wymusiły powstanie twardych mechanizmów w harnessie: redirect-to-review w loop-guard.mjs oraz implementation-first diffs w workspace.py."
+               data-note-en="This slide shows how real 3B failures shaped the harness: redirect-to-review in loop-guard.mjs and implementation-first diffs in workspace.py.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker"><span class="lang-pl">Inżynieria sterowana porażkami · reviewer-block · parallel · replay</span><span class="lang-en">Failure-Driven Engineering · reviewer-block · parallel · replay</span></div>
+            <h2><span class="lang-pl">Historia #2: Bunt przeciw klatce i oślepiony reviewer</span><span class="lang-en">Story #2: Fighting the Sandbox &amp; The Blinded Reviewer</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">Realne anomalie z logów, które ukształtowały obecny harness</span><span class="lang-en">Real run anomalies that directly shaped the current harness</span></p>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 flex-1" style="align-items: stretch;">
+            <!-- Left: 29 blocked edits -->
+            <div class="card crimson" style="display:flex; flex-direction:column; justify-content:space-between; gap:8px;">
+              <div>
+                <div style="display:flex; gap:10px; align-items:center;">
+                  <img class="px" src="assets/jan.png" alt="Jan Pieprzyca" style="height:60px; width:auto;" />
+                  <div>
+                    <span class="pill crimson"><span class="lang-pl">„Pamięć mięśniowa” 3B</span><span class="lang-en">3B “muscle memory”</span></span>
+                    <h3 style="margin-top:3px;"><span class="lang-pl">29 prób obejścia zakazu testów</span><span class="lang-en">29 blocked attempts to write tests</span></h3>
+                  </div>
+                </div>
+                <p style="margin-top:6px;"><span class="lang-pl">W benchmarkach wyłączyliśmy workerom shell i zakazaliśmy pisania testów. Mimo to 3B modele <strong>kompulsywnie próbowały wciskać skrypty</strong> (<code>verify_report.py</code>, <code>_smoke_test.csv</code>, <code>_sanity_check.py</code>) poza swoimi plikami.</span><span class="lang-en">In benchmarks, worker shells were off and tests were forbidden. Yet 3B workers <strong>compulsively tried creating scratch scripts</strong> (<code>verify_report.py</code>, <code>_smoke_test.csv</code>, <code>_sanity_check.py</code>) outside their owned files.</span></p>
+                <p style="margin-top:5px;"><span class="lang-pl"><strong>Jan Pieprzyca</strong> wywołał <code>write("verify_report.py")</code> <strong>6 razy pod rząd</strong>, aż zabił go strażnik pętli!</span><span class="lang-en"><strong>Jan Pieprzyca</strong> called <code>write("verify_report.py")</code> <strong>6 times in a row</strong> until the loop guard killed the turn!</span></p>
+                <ul class="bar-list" style="margin-top:8px;">
+                  <li class="bar-row">
+                    <div class="bar-label"><span><code>reconciliation-2</code> <small><span class="lang-pl">8,1 min zmarnowanych tur!</span><span class="lang-en">8.1 min wasted!</span></small></span></div>
+                    <div class="bar-track"><div class="bar-fill crimson" style="width:100%;"></div></div>
+                    <span class="bar-val"><span class="lang-pl">29 blokad</span><span class="lang-en">29 blocked</span></span>
+                  </li>
+                  <li class="bar-row">
+                    <div class="bar-label"><span><code>warehouse-4</code> <small>144.6 s</small></span></div>
+                    <div class="bar-track"><div class="bar-fill" style="width:65%;"></div></div>
+                    <span class="bar-val"><span class="lang-pl">19 blokad</span><span class="lang-en">19 blocked</span></span>
+                  </li>
+                  <li class="bar-row">
+                    <div class="bar-label"><span><code>warehouse-2</code> <small>105.6 s</small></span></div>
+                    <div class="bar-track"><div class="bar-fill" style="width:58%;"></div></div>
+                    <span class="bar-val"><span class="lang-pl">17 blokad</span><span class="lang-en">17 blocked</span></span>
+                  </li>
+                  <li class="bar-row">
+                    <div class="bar-label"><span><code>warehouse-1</code> <small>62.0 s</small></span></div>
+                    <div class="bar-track"><div class="bar-fill" style="width:41%;"></div></div>
+                    <span class="bar-val"><span class="lang-pl">12 blokad</span><span class="lang-en">12 blocked</span></span>
+                  </li>
+                </ul>
+              </div>
+              <div class="card" style="background:var(--paper-hi); padding:7px 10px;">
+                <p style="font-size:0.76rem;"><span class="lang-pl"><strong>Naprawa w <code>loop-guard.mjs</code>:</strong> reguła <em>redirect-to-review</em> — po powtórzonych blokadach plików pomocniczych agent oddaje zadanie do review zamiast palić tury.</span><span class="lang-en"><strong>Fix in <code>loop-guard.mjs</code>:</strong> <em>redirect-to-review</em> — repeated blocked scratch writes steer the worker straight to review instead of burning turns.</span></p>
+              </div>
+            </div>
+
+            <!-- Right: Blind reviewer + overfitting -->
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div class="card lavender flex-1" style="display:flex; flex-direction:column; justify-content:space-between;">
+                <div>
+                  <div style="display:flex; gap:10px; align-items:center;">
+                    <img class="px" src="assets/tomek.png" alt="Tomek Wróbel" style="height:60px; width:auto;" />
+                    <div>
+                      <span class="pill lavender">parallel-2026-12-14</span>
+                      <h3 style="margin-top:3px;"><span class="lang-pl">Obcięty diff oślepił reviewera</span><span class="lang-en">Truncated diff blinded the reviewer</span></h3>
+                    </div>
+                  </div>
+                  <p style="margin-top:6px;"><span class="lang-pl">Rozbudowane pliki testowe zjadły budżet znaków i <strong>ucięły główny plik <code>warehouse_report.py</code></strong> we wszystkich <strong>11 requestach</strong> final review. Tomek słusznie odmawiał akceptacji kodu, którego nie widział — dodając <strong>~13 minut</strong> zbędnego reworku, mimo że testy przeszły już po 508 s.</span><span class="lang-en">Large test diffs ate the prompt budget and <strong>truncated <code>warehouse_report.py</code></strong> in all <strong>11 final-review requests</strong>. Tomek rightly refused to approve code he could not see — adding <strong>~13 min</strong> of needless rework after tests passed at 508 s.</span></p>
+                </div>
+                <div class="card" style="background:var(--paper-hi); padding:7px 10px; margin-top:6px;">
+                  <p style="font-size:0.76rem;"><span class="lang-pl"><strong>Naprawa w <code>workspace.py</code>:</strong> inwentarz zmienionych plików + <em>implementation-first diffs</em> (testy na końcu, max 1/6 budżetu).</span><span class="lang-en"><strong>Fix in <code>workspace.py</code>:</strong> changed-file inventory + <em>implementation-first diffs</em> (tests last, max 1/6 budget).</span></p>
+                </div>
+              </div>
+
+              <div class="card gold flex-1" style="display:flex; flex-direction:column; justify-content:space-between;">
+                <div>
+                  <span class="pill gold">replay-2026-12-14 · processor</span>
+                  <h3 style="margin-top:4px;"><span class="lang-pl">Overfitting do własnego błędnego testu</span><span class="lang-en">Overfitting to its own wrong test</span></h3>
+                  <p style="margin-top:4px;"><span class="lang-pl">Nanbeige napisał klasę <code>TestProcessor</code> bez dziedziczenia po <code>unittest.TestCase</code> (wykryto <strong>0 testów</strong>). Gdy w replayu naprawił uruchamianie testów (15/15 zielone), <strong>zepsuł poprawną logikę produkcyjną</strong>, żeby zgodziła się z jego własnym błędnym testem!</span><span class="lang-en">Nanbeige wrote <code>TestProcessor</code> without inheriting <code>unittest.TestCase</code> (<strong>0 tests</strong> ran). When replayed, it fixed discovery (15/15 green) — <strong>by breaking correct production logic</strong> to match its own wrong test!</span></p>
+                </div>
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:6px; padding:6px 10px; border:1.5px solid var(--ink); border-radius:8px; background:var(--paper-hi);">
+                  <span style="font-size:0.76rem; font-weight:700;"><span class="lang-pl">Wynik niezależnych sond:</span><span class="lang-en">Independent probes score:</span></span>
+                  <span class="mono" style="font-weight:700; font-size:0.9rem; color:#86292e;">5 / 10 &nbsp;→&nbsp; 4 / 10 ❌</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 10: HISTORIA #3 ═══════════════════ -->
+      <section class="slide" data-section="Historie · 3/3" data-section-en="Stories · 3/3"
+               data-title="Prawdziwa współpraca, ślepe zaułki i „kwiatki”"
+               data-title-en="Real Teamwork, Dead Ends &amp; Model Quirks"
+               data-note="Ten slajd zawsze najbardziej bawi i ciekawi wykładowców! Podkreśl kontrast: z jednej strony prawdziwa współpraca architektoniczna w Qwen 27B i celna obrona kodu przez Marka, z drugiej — chiński token i bug divmod(-5, 100) = $-1.95."
+               data-note-en="Audience favorite! Contrast genuine cross-task design review (Qwen 27B) and Marek defending working code with the leaked Chinese token and the classic divmod(-5, 100) = '$-1.95' bug.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker"><span class="lang-pl">Różne runy · cottage-booking · reviewer-block · live-smoke</span><span class="lang-en">Selected Runs · cottage-booking · reviewer-block · live-smoke</span></div>
+            <h2><span class="lang-pl">Historia #3: Prawdziwa współpraca, ślepe zaułki i „kwiatki”</span><span class="lang-en">Story #3: Real Teamwork, Dead Ends &amp; Model Quirks</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">Sufit i dno małych lokalnych zespołów AI</span><span class="lang-en">The highs and lows of small local AI teams</span></p>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 flex-1" style="grid-template-rows: repeat(2, minmax(0, 1fr)); align-items: stretch;">
+            <!-- 1. Qwen 27B marathon -->
+            <div class="card aqua" style="display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+                  <img class="px" src="assets/michal.png" alt="Michał" style="height:40px;" />
+                  <img class="px" src="assets/zaneta.png" alt="Żaneta" style="height:40px;" />
+                  <div>
+                    <span class="pill aqua">cottage-booking-qwen-32k</span>
+                    <h3 style="margin-top:2px;"><span class="lang-pl">Maraton Qwen 27B (1h 53m)</span><span class="lang-en">Qwen 27B Marathon (1h 53m)</span></h3>
+                  </div>
+                </div>
+                <p><span class="lang-pl"><strong>10 / 12 zadań ukończonych</strong>, 14 wiadomości biurowych i <strong>135 / 135</strong> zielonych testów na module mobilnym (3 strony HTML). Michał i Żaneta spontanicznie wykryli na czacie niezgodność schematu bazy (<code>stay_id</code> vs <code>cottage_id</code>) między zadaniami T5 i T6!</span><span class="lang-en"><strong>10 / 12 tasks done</strong>, 14 office messages, and <strong>135 / 135</strong> green tests on the mobile module (3 HTML pages). Michał and Żaneta spontaneously spotted a schema mismatch (<code>stay_id</code> vs <code>cottage_id</code>) between T5 and T6!</span></p>
+              </div>
+              <div class="story-quote-mini"><span class="lang-pl"><strong>Finał:</strong> cały 2-godzinny run padł na samym końcu, gdy Marek utknął na <strong>128. turze</strong> zadania T10 (135 wywołań narzędzi).</span><span class="lang-en"><strong>Ending:</strong> the entire 2-hour run died at the finish line when Marek hit the <strong>128-turn limit</strong> on T10 (135 tool calls).</span></div>
+            </div>
+
+            <!-- 2. Unanswered Option A/B/C -->
+            <div class="card warm" style="display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+                  <img class="px" src="assets/marek.png" alt="Marek" style="height:40px;" />
+                  <div>
+                    <span class="pill">cottage-booking-environment-rerun</span>
+                    <h3 style="margin-top:2px;"><span class="lang-pl">Matematyczna sprzeczność bez odpowiedzi</span><span class="lang-en">Unanswered math contradiction</span></h3>
+                  </div>
+                </div>
+                <p><span class="lang-pl">Marek odkrył sprzeczność w <code>tests/test_availability.py</code>: jeden test wymagał nocy <em>checkout-exclusive</em> (3 noce), a dwa inne <em>checkout-inclusive</em>. Zadał wzorowe pytanie z opcjami <strong>A / B / C</strong>…</span><span class="lang-en">Marek caught a contradiction in <code>tests/test_availability.py</code>: one test expected <em>checkout-exclusive</em> nights, two expected <em>checkout-inclusive</em>. He asked a crisp <strong>Option A / B / C</strong> question…</span></p>
+              </div>
+              <div class="story-quote-mini"><em>„A single <code>_nights_in_range</code> cannot satisfy both... Which approach should I take?”</em> — <span class="lang-pl"><strong>Nikt nie odpowiedział.</strong> Wygasł po 14 turach.</span><span class="lang-en"><strong>Nobody answered.</strong> Timed out after 14 turns.</span></div>
+            </div>
+
+            <!-- 3. Marek pushes back with target emoji -->
+            <div class="card mint" style="display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+                  <img class="px" src="assets/marek.png" alt="Marek" style="height:40px;" />
+                  <img class="px" src="assets/zaneta.png" alt="Żaneta" style="height:40px;" />
+                  <div>
+                    <span class="pill mint">reviewer-block/warehouse-4</span>
+                    <h3 style="margin-top:2px;"><span class="lang-pl">Marek broni kodu z emotką 🎯</span><span class="lang-en">Marek defends his code with 🎯</span></h3>
+                  </div>
+                </div>
+                <p><span class="lang-pl">Żaneta w jednym akapicie zaprzeczyła sama sobie (najpierw że <code>UnicodeDecodeError</code> jest niemożliwy, potem że <code>json.load()</code> go rzuca). Marek nie zepsuł kodu — rzeczowo się postawił i wygrał debatę!</span><span class="lang-en">Żaneta contradicted herself in one paragraph (claiming <code>UnicodeDecodeError</code> can’t happen, then noting <code>json.load()</code> raises it). Marek stood his ground and won the debate!</span></p>
+              </div>
+              <div class="story-quote-mini"><em>„Your critique validates the implementation — <strong>no production bug exists in the diff.</strong> ... 🎯”</em> → <span class="lang-pl">Żaneta przyznała mu rację!</span><span class="lang-en">Żaneta conceded!</span></div>
+            </div>
+
+            <!-- 4. Gallery of bloopers -->
+            <div class="card gold" style="display:flex; flex-direction:column; justify-content:space-between;">
+              <div>
+                <span class="pill gold"><span class="lang-pl">Hall of Fame · małe modele</span><span class="lang-en">Hall of Fame · small models</span></span>
+                <h3 style="margin-top:3px; margin-bottom:5px;"><span class="lang-pl">Galeria „kwiatków” z logów</span><span class="lang-en">Blooper Reel from Real Logs</span></h3>
+                <ul style="font-size:0.77rem;">
+                  <li><span class="lang-pl"><strong>Wyciek chińskiego tokena</strong> (Nanbeige, <code>warehouse-2</code>):<br/><em>„redundant imports are <strong>不良</strong> practice”</em></span><span class="lang-en"><strong>Leaked Chinese token</strong> (Nanbeige, <code>warehouse-2</code>):<br/><em>“redundant imports are <strong>不良</strong> practice”</em></span></li>
+                  <li><span class="lang-pl"><strong>Klasyczny <code>divmod(-5, 100)</code></strong> (złapał Tomek, <code>checkout</code>):<br/><code>money(-5)</code> zwracało <strong><code>"$-1.95"</code></strong> zamiast <code>"-$0.05"</code>!</span><span class="lang-en"><strong>Classic <code>divmod(-5, 100)</code></strong> (caught by Tomek, <code>checkout</code>):<br/><code>money(-5)</code> returned <strong><code>"$-1.95"</code></strong> instead of <code>"-$0.05"</code>!</span></li>
+                  <li><span class="lang-pl"><strong>Odwrócony warunek logiczny</strong> (<code>reconciliation-4</code>):<br/><code>not (valid(id) and not valid(cur) and not valid(amt))</code> odrzucało każdy poprawny wiersz CSV.</span><span class="lang-en"><strong>Inverted boolean guard</strong> (<code>reconciliation-4</code>):<br/><code>not (valid(id) and not valid(cur) and not valid(amt))</code> rejected every valid CSV row.</span></li>
+                  <li><span class="lang-pl"><strong>Fałszywy plik <code>python</code></strong> (Żaneta, <code>after-fix</code>): po ogłoszeniu <em>„Task T1 is complete!”</em> stworzyła wadliwy skrypt nazwany <code>python</code> i zawisła.</span><span class="lang-en"><strong>Fake <code>python</code> wrapper</strong> (Żaneta, <code>after-fix</code>): after announcing <em>“Task T1 is complete!”</em>, she wrote a broken script named <code>python</code> and stalled.</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 11: EKSPERYMENTY ══════════════════ -->
+      <section class="slide" data-section="Wyniki" data-section-en="Results"
+               data-title="Eksperymenty: 1 vs 2 vs 4 workerów na jednym GPU"
+               data-title-en="Benchmarks: 1 vs 2 vs 4 Workers on One GPU"
+               data-note="Zadaj wykładowcy pytanie zanim odsłonisz wnioski: „Ile razy szybciej działa 4 programistów niż 1 na jednej RTX 3090?” Odpowiedź: tylko 1,07×, a 2 workerów było wolniejszych od 1! Uczciwie zaznacz, że to pilotaż n=1."
+               data-note-en="Ask the audience before revealing the numbers: 'How much faster are 4 coders than 1 on a single RTX 3090?' Answer: only 1.07×, and 2 workers were actually slower than 1! Be explicit that this is an n=1 pilot.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker">Warehouse CLI · web/public/experiments.json · 1 × RTX 3090 (4 × 64K q4_0)</div>
+            <h2><span class="lang-pl">Eksperymenty i twarde dane: 1 vs 2 vs 4 workerów</span><span class="lang-en">Benchmarks &amp; Measurements: 1 vs 2 vs 4 Workers</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">Stały plan 5 zadań · pilotaż n = 1 na ustawienie · wszystkie 3 Pass (held-out)</span><span class="lang-en">Fixed 5-task plan · n = 1 pilot per setting · all 3 Pass (held-out)</span></p>
+        </div>
+        <div class="slide-body">
+          <!-- Top two bar charts matching /experiments -->
+          <div class="grid-2 flex-1" style="align-items: stretch;">
+            <div class="card" style="display:flex; flex-direction:column; justify-content:center; gap:4px;">
+              <h3><span class="lang-pl">Czas całkowity przebiegu <span style="font-weight:500; font-size:0.75rem; color:var(--ink-muted);">(krótszy = lepszy)</span></span><span class="lang-en">Workflow elapsed time <span style="font-weight:500; font-size:0.75rem; color:var(--ink-muted);">(shorter is faster)</span></span></h3>
+              <ul class="bar-list">
+                <li class="bar-row">
+                  <div class="bar-label"><span>1 worker <small><span class="lang-pl">1,00× · 1 retry · 141K tok. rework</span><span class="lang-en">1.00× · 1 retry · 141K rework tok</span></small></span><span class="pill mint">PASS</span></div>
+                  <div class="bar-track"><div class="bar-fill" style="width:84.9%;"></div></div>
+                  <span class="bar-val">406.6 s</span>
+                </li>
+                <li class="bar-row">
+                  <div class="bar-label"><span><span class="lang-pl">2 workerów</span><span class="lang-en">2 workers</span> <small><span class="lang-pl"><strong>0,85× (wolniej!)</strong> · 2 retries · 317K tok. rework</span><span class="lang-en"><strong>0.85× (slower!)</strong> · 2 retries · 317K rework tok</span></small></span><span class="pill crimson"><span class="lang-pl">WOLNIEJ</span><span class="lang-en">SLOWER</span></span></div>
+                  <div class="bar-track"><div class="bar-fill" style="width:100%;"></div></div>
+                  <span class="bar-val">478.8 s</span>
+                </li>
+                <li class="bar-row">
+                  <div class="bar-label"><span><span class="lang-pl">4 workerów</span><span class="lang-en">4 workers</span> <small><span class="lang-pl"><strong>1,07×</strong> · 2 retries · 154K tok. rework</span><span class="lang-en"><strong>1.07×</strong> · 2 retries · 154K rework tok</span></small></span><span class="pill mint">PASS</span></div>
+                  <div class="bar-track"><div class="bar-fill" style="width:79.2%;"></div></div>
+                  <span class="bar-val">379.3 s</span>
+                </li>
+              </ul>
+            </div>
+            <div class="card" style="display:flex; flex-direction:column; justify-content:center; gap:4px;">
+              <h3><span class="lang-pl">Łączna przepustowość wyjściowa <span style="font-weight:500; font-size:0.75rem; color:var(--ink-muted);">(vs p50 / strumień)</span></span><span class="lang-en">Aggregate output rate <span style="font-weight:500; font-size:0.75rem; color:var(--ink-muted);">(vs p50 / stream)</span></span></h3>
+              <ul class="bar-list">
+                <li class="bar-row">
+                  <div class="bar-label"><span>1 worker <small><span class="lang-pl">p50 strumienia: <strong>105,9 tok/s</strong></span><span class="lang-en">per-stream p50: <strong>105.9 tok/s</strong></span></small></span></div>
+                  <div class="bar-track"><div class="bar-fill aqua" style="width:82.3%;"></div></div>
+                  <span class="bar-val">86.0 tok/s</span>
+                </li>
+                <li class="bar-row">
+                  <div class="bar-label"><span><span class="lang-pl">2 workerów</span><span class="lang-en">2 workers</span> <small><span class="lang-pl">p50 strumienia: 83,4 tok/s (−21%)</span><span class="lang-en">per-stream p50: 83.4 tok/s (−21%)</span></small></span></div>
+                  <div class="bar-track"><div class="bar-fill aqua" style="width:83.5%;"></div></div>
+                  <span class="bar-val">87.3 tok/s</span>
+                </li>
+                <li class="bar-row">
+                  <div class="bar-label"><span><span class="lang-pl">4 workerów</span><span class="lang-en">4 workers</span> <small><span class="lang-pl"><strong>+21,6% łącznie</strong>, ale p50: 63,7 (−39,8%)</span><span class="lang-en"><strong>+21.6% total</strong>, but p50: 63.7 (−39.8%)</span></small></span></div>
+                  <div class="bar-track"><div class="bar-fill aqua" style="width:100%;"></div></div>
+                  <span class="bar-val">104.5 tok/s</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- Middle: Where did 6:19 go? -->
+          <div class="timeline-card" style="padding:12px 16px; flex:0 0 auto;">
+            <div style="display:flex; justify-content:space-between; align-items:baseline; gap:10px;">
+              <h3 style="margin:0; font-size:0.95rem;"><span class="lang-pl">Gdzie poszło 6 minut 19 sekund w <code>warehouse-4</code>?</span><span class="lang-en">Where did the 6m 19s go in <code>warehouse-4</code>?</span></h3>
+              <span class="mono" style="font-size:0.72rem; color:var(--ink-muted);"><span class="lang-pl">379,3 s łącznie · 419 757 tokenów</span><span class="lang-en">379.3 s total · 419,757 tokens</span></span>
+            </div>
+            <div class="stacked-bar" style="height:40px;">
+              <div class="seg s-par">0:00–1:37 (25.6%)</div>
+              <div class="seg s-wire">53 s (14%)</div>
+              <div class="seg s-rev"><span class="lang-pl">2:30–6:19 (60,4%) — Review, testy i 2 poprawki</span><span class="lang-en">2:30–6:19 (60.4%) — Review, tests &amp; 2 repairs</span></div>
+            </div>
+            <div class="seg-legend">
+              <span><span class="lang-pl">🟢 <strong>4 moduły gotowe po 97 s</strong> (równoległe kodowanie)</span><span class="lang-en">🟢 <strong>4 modules done in 97 s</strong> (parallel coding)</span></span>
+              <span><span class="lang-pl">🔵 Michał spina CLI (reszta czeka)</span><span class="lang-en">🔵 Michał wires CLI (others wait)</span></span>
+              <span><span class="lang-pl">🟡 <strong>Ponad 60% czasu</strong> pochłonęło review, testy i naprawy</span><span class="lang-en">🟡 <strong>Over 60% of time</strong> went to review, tests &amp; repairs</span></span>
+            </div>
+          </div>
+
+          <!-- Bottom: 3 golden nuggets -->
+          <div class="grid-3" style="flex: 0 0 auto; align-items: stretch;">
+            <div class="card coffee" style="display:flex; flex-direction:column; justify-content:center;">
+              <h3><span class="lang-pl">⚡ Energia GPU</span><span class="lang-en">⚡ GPU Energy</span></h3>
+              <p><span class="lang-pl"><strong>35,4 – 44,9 Wh</strong> na cały projekt. RTX 3090 pracowała przy ~<strong>94–96%</strong> utylizacji (~335 W średnio, szczyt VRAM ~20,4 GiB).</span><span class="lang-en"><strong>35.4 – 44.9 Wh</strong> per project. The RTX 3090 sat at ~<strong>94–96%</strong> utilization (~335 W avg, ~20.4 GiB peak VRAM).</span></p>
+            </div>
+            <div class="card lavender" style="display:flex; flex-direction:column; justify-content:center;">
+              <h3><span class="lang-pl">🎭 Koszt person (A/B, n=1)</span><span class="lang-en">🎭 Persona Cost (A/B, n=1)</span></h3>
+              <p><span class="lang-pl">W <code>eval-v2-compare</code> „charakterne” persony spowolniły pracę <strong>2,19×</strong> (480 s vs 219 s), podbiły czat <strong>14×</strong> (14 vs 1) i tokeny o <strong>+24%</strong>.</span><span class="lang-en">In <code>eval-v2-compare</code>, personas ran <strong>2.19× slower</strong> (480 s vs 219 s), sent <strong>14× more chat</strong> (14 vs 1), and used <strong>+24%</strong> tokens.</span></p>
+            </div>
+            <div class="card mint" style="display:flex; flex-direction:column; justify-content:center;">
+              <h3><span class="lang-pl">🧪 Testy Tomka vs celowe defekty</span><span class="lang-en">🧪 Tomek’s Tests vs Mutants</span></h3>
+              <p><span class="lang-pl">Samodzielnie wygenerowane testy <code>Inkling</code> wykryły oba celowo wstrzyknięte błędy (<code>defect.patch</code> — tzw. mutanty), które wcześniej przeszły oficjalne testy <code>acceptance.py</code>!</span><span class="lang-en">Reviewer-generated <code>Inkling</code> tests killed both planted defects (<code>defect.patch</code> mutants) that had passed official <code>acceptance.py</code>!</span></p>
+            </div>
+          </div>
+          <p style="margin:0; font-size:0.68rem; color:var(--ink-muted);"><span class="lang-pl">Uczciwość metodologiczna: pilotaż po 1 uruchomieniu na ustawienie. Dla pełnych wniosków statystycznych potrzebne są powtórzone serie pomiarów (n &gt; 1).</span><span class="lang-en">Methodological note: n = 1 pilot per setting. Repeated runs (n &gt; 1) are needed before drawing statistical speedup conclusions.</span></p>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 12: UI & DEMO ═════════════════════ -->
+      <section class="slide" data-section="Interfejs i Demo" data-section-en="UI &amp; Demo"
+               data-title="Duck Studio UI i bezpieczny tryb Offline Replay"
+               data-title-en="Duck Studio UI &amp; Safe Offline Replay"
+               data-note="Nie wchodzimy w CSS ani TypeScript — pokazujemy tylko, co widzi odbiorca. Jeśli wykładowca zechce zobaczyć projekt w akcji, kliknij złoty przycisk na dole albo odpal w terminalu python3 -m house --rework (3 sekundy, bez GPU)."
+               data-note-en="Skip CSS/TS internals — focus on what viewers see. To show the project live with zero GPU risk, open the Replay button below or run python3 -m house --rework (3 seconds, CPU only).">
+        <div class="slide-head">
+          <div>
+            <div class="kicker"><span class="lang-pl">Wizualizacja · Duck Studio</span><span class="lang-en">Visualization · Duck Studio</span></div>
+            <h2><span class="lang-pl">Duck Studio UI i bezpieczny tryb Offline Replay</span><span class="lang-en">Duck Studio UI &amp; Safe Offline Replay</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">Podgląd pracy zespołu bez ryzyka live inferencji podczas wykładu</span><span class="lang-en">Inspect every run with zero risk of live GPU inference on stage</span></p>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 flex-1" style="grid-template-columns: 1.32fr 0.92fr; align-items: stretch;">
+            <div class="media-stack">
+              <div class="shot-card contain">
+                <img src="../media/social-preview.png" alt="Isometric Duck Studio office with ducks at desks and pond" />
+                <div class="cap"><span class="lang-pl">docs/media/social-preview.png · izometryczne biuro 16 × 12 z kaczkami i stawem</span><span class="lang-en">docs/media/social-preview.png · isometric 16 × 12 duck office with pond</span></div>
+              </div>
+              <div class="shot-card charts">
+                <img src="../media/experiments.png" alt="/experiments comparison dashboard for 1, 2, and 4 workers" />
+                <div class="cap"><span class="lang-pl">docs/media/experiments.png · wbudowany dashboard porównawczy /experiments</span><span class="lang-en">docs/media/experiments.png · built-in /experiments benchmark dashboard</span></div>
+              </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:10px; justify-content:space-between;">
+              <div class="card flex-1" style="display:flex; flex-direction:column; gap:8px;">
+                <h3><span class="lang-pl">Co pokazuje interfejs?</span><span class="lang-en">What does the UI show?</span></h3>
+                <ul>
+                  <li><span class="lang-pl"><strong>Biuro kaczek 16×12:</strong> animacje stanów (koduje, myśli, śpi, pływa), 4 kąty kamery i syntezowane kwaknięcia (każda kaczka ma własny głos!).</span><span class="lang-en"><strong>16×12 duck office:</strong> live states (coding, thinking, napping, swimming), 4 camera angles, and procedural quacks (unique voice per duck!).</span></li>
+                  <li><span class="lang-pl"><strong>Inspektor i Brains:</strong> kliknij dowolną kaczkę — myśli, tool calle, czat, pliki kodu z <code>candidate/</code> i suwak historii pamięci <code>#ID</code>.</span><span class="lang-en"><strong>Inspector &amp; Brains:</strong> click any duck to view thinking traces, tool calls, chat, <code>candidate/</code> files, and the <code>#ID</code> memory slider.</span></li>
+                  <li><span class="lang-pl"><strong>Guided Replay (<code>/demo</code>):</strong> 7 rozdziałów i 6-etapowy przewodnik <em>„Take the tour”</em> po prawdziwym bugu z <code>warehouse-4</code> — <strong>zero GPU</strong>.</span><span class="lang-en"><strong>Guided Replay (<code>/demo</code>):</strong> 7 chapters and a 6-stop <em>“Take the tour”</em> through the real <code>warehouse-4</code> bug — <strong>zero GPU</strong>.</span></li>
+                  <li><span class="lang-pl"><strong>Dashboard <code>/experiments</code>:</strong> wykresy czasu, tok/s, energii i wczytywanie własnych JSON-ów z <code>eval.compare</code>.</span><span class="lang-en"><strong><code>/experiments</code> dashboard:</strong> elapsed time, tok/s, energy charts, and browser-side loading of <code>eval.compare</code> JSON exports.</span></li>
+                </ul>
+              </div>
+              <div class="card warm" style="display:flex; flex-direction:column; gap:7px;">
+                <h3><span class="lang-pl">Gotowe tryby prezentacji (bez GPU)</span><span class="lang-en">Ready-to-present modes (no GPU)</span></h3>
+                <a class="btn-cta" id="replay-cta" href="https://kakasher.github.io/agentic-software-house/" target="_blank" rel="noopener"><span class="lang-pl">Otwórz interaktywny Replay (/demo) ↗</span><span class="lang-en">Open Interactive Replay (/demo) ↗</span></a>
+                <div style="font-size:0.74rem; color:var(--ink-soft);">
+                  <div><span class="lang-pl">Pełne studio + zapisane runy:</span><span class="lang-en">Full studio + saved runs:</span> <code>python3 -m house.web</code></div>
+                  <div style="margin-top:3px;"><span class="lang-pl">Szybkie demo CLI (~3 s):</span><span class="lang-en">Fast CLI demo (~3 s):</span> <code>python3 -m house --rework</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═════════════════════ SLIDE 13: PODSUMOWANIE ══════════════════ -->
+      <section class="slide" data-section="Podsumowanie" data-section-en="Summary"
+               data-title="Wnioski, ograniczenia i co dalej"
+               data-title-en="Takeaways, Limitations &amp; What’s Next"
+               data-note="Podsumuj jednym zdaniem: wąskim gardłem nie jest pisanie kodu, tylko weryfikacja i rework. Otwarcie wymień ograniczenia (n=1, ablacje ON/OFF) — wykładowcy to doceniają. Na końcu zostaw slajd z kaczkami na pytania."
+               data-note-en="Close with one sentence: the bottleneck is verification and rework, not writing the first draft. State limitations openly (n=1, ON/OFF ablations) — reviewers appreciate rigor. Leave the ducks parade up for Q&A.">
+        <div class="slide-head">
+          <div>
+            <div class="kicker"><span class="lang-pl">Wnioski i dalszy rozwój</span><span class="lang-en">Conclusions &amp; Next Steps</span></div>
+            <h2><span class="lang-pl">Wnioski, ograniczenia i co dalej</span><span class="lang-en">Takeaways, Limitations &amp; What’s Next</span></h2>
+          </div>
+          <p class="head-sub"><span class="lang-pl">Podsumowanie eksperymentów na 1 × RTX 3090</span><span class="lang-en">Summary of experiments on 1 × RTX 3090</span></p>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 flex-1" style="align-items: stretch;">
+            <!-- Left: 3 core takeaways -->
+            <div style="display:grid; grid-template-rows: repeat(3, minmax(0, 1fr)); gap:9px; min-height:0;">
+              <div class="card mint" style="display:flex; flex-direction:column; justify-content:center;">
+                <h3><span class="lang-pl">1. Wąskim gardłem jest weryfikacja i rework</span><span class="lang-en">1. Verification &amp; rework are the bottleneck</span></h3>
+                <p><span class="lang-pl">W <code>warehouse-4</code> kodowanie 4 modułów zajęło tylko <strong>25,6%</strong> czasu, a swap modeli <strong>5–10 s</strong>. Ponad <strong>60%</strong> przebiegu pochłonęły review, testy i naprawy — jedna runda reworku niweluje zysk z równoległości.</span><span class="lang-en">In <code>warehouse-4</code>, coding 4 modules took only <strong>25.6%</strong> of the time and model swaps <strong>5–10 s</strong>. Over <strong>60%</strong> went to review, tests, and repairs — one extra rework round erases parallel gains.</span></p>
+              </div>
+              <div class="card gold" style="display:flex; flex-direction:column; justify-content:center;">
+                <h3><span class="lang-pl">2. Harness wygrywa z „magią promptów”</span><span class="lang-en">2. Harness engineering beats “prompt magic”</span></h3>
+                <p><span class="lang-pl">Izolowane Git worktrees, <code>bwrap</code>, <em>implementation-first diffs</em>, <em>redirect-to-review</em>, rozdział autora od reviewera i ukryte testy <code>held-out</code> pozwalają małym modelom 3B dowozić sprawdzony kod.</span><span class="lang-en">Isolated Git worktrees, <code>bwrap</code>, <em>implementation-first diffs</em>, <em>redirect-to-review</em>, author/reviewer separation, and hidden <code>held-out</code> evals let 3B models ship verified code.</span></p>
+              </div>
+              <div class="card lavender" style="display:flex; flex-direction:column; justify-content:center;">
+                <h3><span class="lang-pl">3. Emergentne zachowania zespołowe LLM-ów</span><span class="lang-en">3. Emergent multi-agent team behaviors</span></h3>
+                <p><span class="lang-pl">System ujawnił zjawiska znane z literatury i z prawdziwych zespołów: sykofancję na czacie (<em>„I’ll fix it” → approved</em>), overfitting do własnych testów, skuteczną obronę kodu oraz trzeźwą diagnozę awarii w pamięci.</span><span class="lang-en">Real runs surfaced classic team dynamics: chat sycophancy (<em>“I’ll fix it” → approved</em>), test overfitting, valid pushback on bogus reviews, and sharp failure attribution in memory.</span></p>
+              </div>
+            </div>
+
+            <!-- Right: Honest limitations & roadmap -->
+            <div class="card warm" style="display:flex; flex-direction:column; justify-content:space-between; gap:8px;">
+              <div>
+                <h3 style="margin-bottom:6px;"><span class="lang-pl">Ograniczenia i roadmapa (co dalej?)</span><span class="lang-en">Limitations &amp; Roadmap (what’s next?)</span></h3>
+                <div style="display:flex; flex-direction:column; gap:7px;">
+                  <div class="check-item"><span class="check-box"></span><div><span class="lang-pl"><strong>Większa próba pomiarowa (<code>n &gt; 1</code>):</strong> powtórzyć serie benchmarków wielokrotnie, aby oddzielić zysk z równoległości od losowej wariancji reworku.</span><span class="lang-en"><strong>Larger sample size (<code>n &gt; 1</code>):</strong> repeat benchmark series to separate true parallel speedup from rework variance.</span></div></div>
+                  <div class="check-item"><span class="check-box"></span><div><span class="lang-pl"><strong>Formalne ablacje:</strong> 1 agent vs zespół, pamięć ON vs OFF, persony ON vs OFF (koszt vs jakość).</span><span class="lang-en"><strong>Controlled ablations:</strong> single agent vs team, memory ON vs OFF, personas ON vs OFF (cost vs quality).</span></div></div>
+                  <div class="check-item"><span class="check-box"></span><div><span class="lang-pl"><strong>Wznawianie po awarii w środku runu:</strong> pełny test wznowienia z checkpointów <code>commit-tree</code> bez powtarzania ukończonych zadań.</span><span class="lang-en"><strong>Mid-run crash recovery:</strong> end-to-end resume from <code>commit-tree</code> checkpoints without repeating finished tasks.</span></div></div>
+                  <div class="check-item"><span class="check-box"></span><div><span class="lang-pl"><strong>Duck Studio jako osobny viewer:</strong> strumieniowanie sesji z Codex, Claude Code lub Antigravity jako kaczek w biurze.</span><span class="lang-en"><strong>Standalone Duck Studio viewer:</strong> stream sessions from Codex, Claude Code, or Antigravity as ducks in the office.</span></div></div>
+                </div>
+              </div>
+              <p style="font-size:0.72rem; color:var(--ink-muted); margin:0;">MIT License · <code>docs/architecture.md</code> · <code>docs/model-experiments.md</code> · <code>eval/README.md</code></p>
+            </div>
+          </div>
+
+          <!-- Finale Duck Parade -->
+          <div class="parade">
+            <div class="parade-ducks">
+              <img class="px" src="assets/ewa.png" alt="Ewa"/>
+              <img class="px" src="assets/tomek.png" alt="Tomek"/>
+              <img class="px" src="assets/michal.png" alt="Michał"/>
+              <img class="px" src="assets/jan.png" alt="Jan"/>
+              <img class="px" src="assets/zaneta.png" alt="Żaneta"/>
+              <img class="px" src="assets/marek.png" alt="Marek"/>
+              <img class="px" src="assets/kanban-approved.png" alt="Kanban board — approved" style="margin-left:8px;"/>
+            </div>
+            <div class="parade-end">
+              <strong><span class="lang-pl">Dziękuję za uwagę — pytania?</span><span class="lang-en">Thanks for watching — questions?</span></strong>
+              <span>github.com/kakasher/agentic-software-house</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- ── Bottom Progress Bar ─────────────────────────────────────────── -->
+    <footer class="bottombar">
+      <div class="progress-track" aria-hidden="true">
+        <div class="progress-fill" id="progress-fill"></div>
+      </div>
+      <div class="dots" id="dots" role="tablist" aria-label="Przejdź do slajdu"></div>
+      <div class="kbd-hint" id="kbd-hint">← → / Spacja · G siatka · N notatki · F pełny ekran · L PL/EN</div>
+    </footer>
+  </div>
+
+  <!-- ── Speaker Notes Bar (N) ─────────────────────────────────────────── -->
+  <aside class="notes-bar" id="notes-bar" aria-live="polite">
+    <span class="nt-tag" id="nt-tag">Notatka</span>
+    <span id="notes-text"></span>
+  </aside>
+
+  <!-- ── Slide Grid Modal (G) ──────────────────────────────────────────── -->
+  <div class="grid-modal" id="grid-modal" role="dialog" aria-modal="true" aria-label="Siatka slajdów">
+    <div class="grid-dialog">
+      <div class="grid-dialog-head">
+        <h3 id="grid-title">Wszystkie slajdy (13)</h3>
+        <button class="tb-btn" id="btn-grid-close">Zamknij (Esc)</button>
+      </div>
+      <div class="grid-items" id="grid-items"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const slides = Array.from(document.querySelectorAll('.slide'));
+      const total = slides.length;
+      const counterEl = document.getElementById('slide-counter');
+      const sectionEl = document.getElementById('section-pill');
+      const fillEl = document.getElementById('progress-fill');
+      const dotsEl = document.getElementById('dots');
+      const notesBar = document.getElementById('notes-bar');
+      const notesText = document.getElementById('notes-text');
+      const ntTag = document.getElementById('nt-tag');
+      const kbdHint = document.getElementById('kbd-hint');
+      const btnPrev = document.getElementById('btn-prev');
+      const btnNext = document.getElementById('btn-next');
+      const btnNotes = document.getElementById('btn-notes');
+      const btnGrid = document.getElementById('btn-grid');
+      const btnGridClose = document.getElementById('btn-grid-close');
+      const gridTitle = document.getElementById('grid-title');
+      const btnFs = document.getElementById('btn-fs');
+      const gridModal = document.getElementById('grid-modal');
+      const gridItems = document.getElementById('grid-items');
+      const stage = document.getElementById('stage');
+      const langButtons = Array.from(document.querySelectorAll('[data-set-lang]'));
+      const svgTexts = Array.from(document.querySelectorAll('svg text[data-en]'));
+
+      // Cache original Polish strings from SVG text nodes
+      svgTexts.forEach((node) => {
+        node.dataset.pl = node.textContent;
+      });
+
+      const UI = {
+        pl: {
+          docTitle: 'Duck Studio · Agentic Software House — Prezentacja',
+          prevTitle: 'Poprzedni slajd (←)',
+          prevLabel: 'Poprzedni slajd',
+          nextTitle: 'Następny slajd (→)',
+          nextLabel: 'Następny slajd',
+          gridBtn: 'Siatka (G)',
+          gridTitleTip: 'Siatka slajdów (G)',
+          notesBtn: 'Notatki (N)',
+          notesTitleTip: 'Notatki prelegenta (N)',
+          fsBtn: 'Pełny ekran (F)',
+          fsTitleTip: 'Pełny ekran (F)',
+          dotsLabel: 'Przejdź do slajdu',
+          kbdHint: '← → / Spacja · G siatka · N notatki · F pełny ekran · L PL/EN',
+          noteTag: 'Notatka',
+          noteEmpty: 'Brak notatki dla tego slajdu.',
+          gridAria: 'Siatka slajdów',
+          gridHeading: 'Wszystkie slajdy (' + total + ')',
+          gridClose: 'Zamknij (Esc)',
+          slideWord: 'Slajd',
+        },
+        en: {
+          docTitle: 'Duck Studio · Agentic Software House — Slides',
+          prevTitle: 'Previous slide (←)',
+          prevLabel: 'Previous slide',
+          nextTitle: 'Next slide (→)',
+          nextLabel: 'Next slide',
+          gridBtn: 'Grid (G)',
+          gridTitleTip: 'Slide grid (G)',
+          notesBtn: 'Notes (N)',
+          notesTitleTip: 'Speaker notes (N)',
+          fsBtn: 'Fullscreen (F)',
+          fsTitleTip: 'Fullscreen (F)',
+          dotsLabel: 'Jump to slide',
+          kbdHint: '← → / Space · G grid · N notes · F fullscreen · L PL/EN',
+          noteTag: 'Note',
+          noteEmpty: 'No speaker note for this slide.',
+          gridAria: 'Slide grid',
+          gridHeading: 'All slides (' + total + ')',
+          gridClose: 'Close (Esc)',
+          slideWord: 'Slide',
+        },
+      };
+
+      function detectInitialLang() {
+        try {
+          const qp = new URLSearchParams(window.location.search).get('lang');
+          if (qp === 'en' || qp === 'pl') return qp;
+        } catch {}
+        try {
+          const saved = window.localStorage.getItem('duck-slides-lang');
+          if (saved === 'en' || saved === 'pl') return saved;
+        } catch {}
+        return (navigator.language || '').toLowerCase().startsWith('pl') ? 'pl' : 'en';
+      }
+
+      let current = 0;
+      let currentLang = detectInitialLang();
+
+      function slideMeta(s, lang) {
+        const isEn = lang === 'en';
+        return {
+          section: (isEn ? s.dataset.sectionEn : s.dataset.section) || s.dataset.section || '',
+          title: (isEn ? s.dataset.titleEn : s.dataset.title) || s.dataset.title || '',
+          note: (isEn ? s.dataset.noteEn : s.dataset.note) || s.dataset.note || UI[lang].noteEmpty,
+        };
+      }
+
+      // Build dots & grid cards
+      const dotButtons = [];
+      const gridButtons = [];
+      const gridMetaEls = [];
+      slides.forEach((s, i) => {
+        const d = document.createElement('button');
+        d.type = 'button';
+        d.className = 'dot';
+        d.addEventListener('click', () => go(i));
+        dotsEl.appendChild(d);
+        dotButtons.push(d);
+
+        const g = document.createElement('button');
+        g.type = 'button';
+        g.className = 'grid-item';
+        const gn = document.createElement('span');
+        gn.className = 'gn';
+        const gt = document.createElement('span');
+        gt.className = 'gt';
+        g.appendChild(gn);
+        g.appendChild(gt);
+        g.addEventListener('click', () => {
+          go(i);
+          setGrid(false);
+        });
+        gridItems.appendChild(g);
+        gridButtons.push(g);
+        gridMetaEls.push({ gn, gt });
+      });
+
+      function applyLang(lang, persist = true) {
+        currentLang = lang === 'en' ? 'en' : 'pl';
+        const t = UI[currentLang];
+        document.documentElement.lang = currentLang;
+        document.documentElement.dataset.lang = currentLang;
+        document.title = t.docTitle;
+
+        langButtons.forEach((btn) => {
+          btn.setAttribute('aria-pressed', btn.dataset.setLang === currentLang ? 'true' : 'false');
+        });
+
+        btnPrev.title = t.prevTitle;
+        btnPrev.setAttribute('aria-label', t.prevLabel);
+        btnNext.title = t.nextTitle;
+        btnNext.setAttribute('aria-label', t.nextLabel);
+        btnGrid.textContent = t.gridBtn;
+        btnGrid.title = t.gridTitleTip;
+        btnNotes.textContent = t.notesBtn;
+        btnNotes.title = t.notesTitleTip;
+        btnFs.textContent = t.fsBtn;
+        btnFs.title = t.fsTitleTip;
+        dotsEl.setAttribute('aria-label', t.dotsLabel);
+        kbdHint.textContent = t.kbdHint;
+        ntTag.textContent = t.noteTag;
+        gridModal.setAttribute('aria-label', t.gridAria);
+        gridTitle.textContent = t.gridHeading;
+        btnGridClose.textContent = t.gridClose;
+
+        svgTexts.forEach((node) => {
+          node.textContent = currentLang === 'en' ? node.dataset.en : node.dataset.pl;
+        });
+
+        slides.forEach((s, i) => {
+          const meta = slideMeta(s, currentLang);
+          const fallbackTitle = meta.title || (t.slideWord + ' ' + (i + 1));
+          dotButtons[i].title = (i + 1) + '. ' + fallbackTitle;
+          dotButtons[i].setAttribute('aria-label', t.slideWord + ' ' + (i + 1) + ': ' + fallbackTitle);
+          gridMetaEls[i].gn.textContent = String(i + 1).padStart(2, '0') + ' · ' + meta.section;
+          gridMetaEls[i].gt.textContent = fallbackTitle;
+        });
+
+        const curMeta = slideMeta(slides[current], currentLang);
+        sectionEl.textContent = curMeta.section;
+        notesText.textContent = curMeta.note;
+
+        if (persist) {
+          try {
+            window.localStorage.setItem('duck-slides-lang', currentLang);
+          } catch {}
+        }
+      }
+
+      function go(idx, updateHash = true) {
+        const next = Math.max(0, Math.min(total - 1, idx));
+        current = next;
+        slides.forEach((s, i) => {
+          s.classList.toggle('active', i === current);
+          if (i === current) s.scrollTop = 0;
+        });
+        dotButtons.forEach((d, i) => {
+          d.classList.toggle('active', i === current);
+          d.setAttribute('aria-current', i === current ? 'true' : 'false');
+        });
+        gridButtons.forEach((g, i) => {
+          g.classList.toggle('current', i === current);
+        });
+        counterEl.textContent = String(current + 1).padStart(2, '0') + ' / ' + String(total).padStart(2, '0');
+        const curMeta = slideMeta(slides[current], currentLang);
+        sectionEl.textContent = curMeta.section;
+        fillEl.style.width = (((current + 1) / total) * 100).toFixed(2) + '%';
+        notesText.textContent = curMeta.note;
+        if (updateHash) {
+          history.replaceState(null, '', '#' + (current + 1));
+        }
+      }
+
+      function setGrid(open) {
+        gridModal.classList.toggle('open', open);
+        btnGrid.setAttribute('aria-pressed', open ? 'true' : 'false');
+      }
+
+      function setNotes(open) {
+        notesBar.classList.toggle('open', open);
+        btnNotes.setAttribute('aria-pressed', open ? 'true' : 'false');
+      }
+
+      function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      }
+
+      document.addEventListener('fullscreenchange', () => {
+        btnFs.setAttribute('aria-pressed', document.fullscreenElement ? 'true' : 'false');
+      });
+
+      langButtons.forEach((btn) => {
+        btn.addEventListener('click', () => applyLang(btn.dataset.setLang));
+      });
+      btnPrev.addEventListener('click', () => go(current - 1));
+      btnNext.addEventListener('click', () => go(current + 1));
+      btnGrid.addEventListener('click', () => setGrid(!gridModal.classList.contains('open')));
+      btnGridClose.addEventListener('click', () => setGrid(false));
+      gridModal.addEventListener('click', (e) => {
+        if (e.target === gridModal) setGrid(false);
+      });
+      btnNotes.addEventListener('click', () => setNotes(!notesBar.classList.contains('open')));
+      btnFs.addEventListener('click', toggleFullscreen);
+
+      // Keyboard navigation
+      document.addEventListener('keydown', (e) => {
+        const tag = (e.target && e.target.tagName) || '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        const k = e.key;
+        if (k === 'Escape') {
+          if (gridModal.classList.contains('open')) setGrid(false);
+          else if (notesBar.classList.contains('open')) setNotes(false);
+          return;
+        }
+        if (k === 'l' || k === 'L') {
+          e.preventDefault();
+          applyLang(currentLang === 'pl' ? 'en' : 'pl');
+          return;
+        }
+        if (k === 'g' || k === 'G') {
+          e.preventDefault();
+          setGrid(!gridModal.classList.contains('open'));
+          return;
+        }
+        if (k === 'n' || k === 'N') {
+          e.preventDefault();
+          setNotes(!notesBar.classList.contains('open'));
+          return;
+        }
+        if (k === 'f' || k === 'F') {
+          e.preventDefault();
+          toggleFullscreen();
+          return;
+        }
+        if (gridModal.classList.contains('open')) return;
+        if (k === 'ArrowRight' || k === 'PageDown' || k === ' ') {
+          e.preventDefault();
+          go(current + 1);
+        } else if (k === 'ArrowLeft' || k === 'PageUp') {
+          e.preventDefault();
+          go(current - 1);
+        } else if (k === 'Home') {
+          e.preventDefault();
+          go(0);
+        } else if (k === 'End') {
+          e.preventDefault();
+          go(total - 1);
+        }
+      });
+
+      // Touch swipe navigation
+      let touchX = null;
+      let touchY = null;
+      stage.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 1) {
+          touchX = e.touches[0].clientX;
+          touchY = e.touches[0].clientY;
+        }
+      }, { passive: true });
+      stage.addEventListener('touchend', (e) => {
+        if (touchX === null || touchY === null) return;
+        const dx = e.changedTouches[0].clientX - touchX;
+        const dy = e.changedTouches[0].clientY - touchY;
+        touchX = null;
+        touchY = null;
+        if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          if (dx < 0) go(current + 1);
+          else go(current - 1);
+        }
+      }, { passive: true });
+
+      // Adapt Replay CTA href for GH Pages, house.web, or repo-served /docs/presentation/
+      const replayCta = document.getElementById('replay-cta');
+      if (replayCta) {
+        const { hostname, port, pathname } = window.location;
+        if (hostname.endsWith('github.io') && pathname.includes('/presentation')) {
+          replayCta.setAttribute('href', '../');
+        } else if (hostname === '127.0.0.1' || hostname === 'localhost') {
+          if (port === '8765') {
+            replayCta.setAttribute('href', '/demo');
+          } else if (pathname.includes('/docs/presentation/')) {
+            replayCta.setAttribute('href', '../../web/dist-demo/index.html');
+          }
+        }
+      }
+
+      // Hash routing (#1 .. #13)
+      function readHash() {
+        const m = /^#(\d+)$/.exec(window.location.hash);
+        if (!m) return 0;
+        const n = parseInt(m[1], 10);
+        return isNaN(n) ? 0 : Math.max(0, Math.min(total - 1, n - 1));
+      }
+      window.addEventListener('hashchange', () => go(readHash(), false));
+
+      applyLang(currentLang, false);
+      go(readHash(), false);
+    })();
+  </script>
+</body>
+</html>

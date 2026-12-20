@@ -19,3 +19,5 @@ runs/
 
 !/docs/media/duck-studio.mp4
 /web/dist-demo/
+/docs/presentation/assets/
+/docs/presentation/index.html

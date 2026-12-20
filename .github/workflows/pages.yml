@@ -27,11 +27,14 @@ jobs:
         run: npm ci --prefix web
       - name: Build offline replay
         run: npm run build:demo --prefix web
+      - name: Build presentation
+        run: node docs/presentation/build.mjs
       - name: Stage site files
         run: |
-          mkdir -p "$RUNNER_TEMP/duck-studio-pages"
+          mkdir -p "$RUNNER_TEMP/duck-studio-pages/presentation"
           cp web/dist-demo/index.html "$RUNNER_TEMP/duck-studio-pages/index.html"
           cp docs/media/duck-studio.mp4 "$RUNNER_TEMP/duck-studio-pages/duck-studio.mp4"
+          cp docs/presentation/index.html "$RUNNER_TEMP/duck-studio-pages/presentation/index.html"
       - uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ runner.temp }}/duck-studio-pages
